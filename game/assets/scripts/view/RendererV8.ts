@@ -126,8 +126,8 @@ export class RendererV8 {
   /** 世界 x → 屏幕 x（不含镜头位移，镜头靠 worldRoot 平移实现） */
   private sx(wx: number) { return wx - DW / 2; }
   private sy(wy: number) { return DH / 2 - wy; }
-  /** 给挂在 view 根节点上的 Label 用：需要自己扣掉镜头 */
-  private lx(wx: number) { return wx - DW / 2 - this.camX + this.worldRoot.position.x; }
+  /** 给挂在 view 根节点上的 Label 用：worldRoot 的位置里已经含 -camX，不要再扣一次 */
+  private lx(wx: number) { return wx - DW / 2 + this.worldRoot.position.x; }
   private ly(wy: number) { return DH / 2 - wy + this.worldRoot.position.y; }
 
   private label(x: number, y: number, txt: string, size = 16, col?: Color, align: 'l' | 'c' | 'r' = 'c') {
