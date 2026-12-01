@@ -16,7 +16,7 @@
 import { Color, Graphics, Label, Layers, Node, sys, UITransform } from 'cc';
 import { World } from '../core/v8/World';
 import {
-  Boss, Brick, CFG, Flying, GameEvent, Item, MATS, MAT_NAME, Mat, Minion, Player, WORLD,
+  Boss, Brick, CFG, Flying, GameEvent, Item, LEVELS, MATS, MAT_NAME, Mat, Minion, Player,
 } from '../core/v8/Types';
 
 const nowMs = () => { const pf = (globalThis as any).performance; return pf && pf.now ? pf.now() : Date.now(); };
@@ -84,14 +84,14 @@ export class RendererV8 {
 
     const wr = new Node('World');
     wr.layer = Layers.Enum.UI_2D;
-    wr.addComponent(UITransform).setContentSize(WORLD.w, WORLD.h);
+    wr.addComponent(UITransform).setContentSize(this.w.L.w, this.w.L.h);
     this.node.addChild(wr);
     this.worldRoot = wr;
 
     const mk = (name: string, i: number) => {
       const nd = new Node(name);
       nd.layer = Layers.Enum.UI_2D;
-      nd.addComponent(UITransform).setContentSize(WORLD.w, WORLD.h);
+      nd.addComponent(UITransform).setContentSize(this.w.L.w, this.w.L.h);
       wr.addChild(nd);
       nd.setSiblingIndex(i);
       return nd.addComponent(Graphics);
@@ -225,7 +225,7 @@ export class RendererV8 {
 
     // 镜头：横向跟随，边界内不越界
     const p = w.player;
-    const want = Math.max(0, Math.min(WORLD.w - DW, p.x - DW / 2));
+    const want = Math.max(0, Math.min(this.w.L.w - DW, p.x - DW / 2));
     const k = Math.min(1, dt * 7);
     this.camX += (want - this.camX) * k;
     if (Math.abs(want - this.camX) < 0.4) this.camX = want;
@@ -244,30 +244,33 @@ export class RendererV8 {
   // ------------------------------------------------------------ 一、静态层（只画一次）
   private drawStaticOnce() {
     const g = this.gStatic;
+    const L2 = this.w.L;
     g.clear();
-    g.fillColor = C(20, 24, 28); g.rect(this.sx(0), this.sy(WORLD.h), WORLD.w, WORLD.h); g.fill();
-    g.fillColor = C(21, 25, 29); g.rect(this.sx(0), this.sy(WORLD.h), 880, WORLD.h); g.fill();
-    g.fillColor = C(25, 31, 36); g.rect(this.sx(880), this.sy(WORLD.h), 642, WORLD.h); g.fill();
-    g.fillColor = C(30, 26, 23); g.rect(this.sx(1522), this.sy(WORLD.h), WORLD.w - 1522, WORLD.h); g.fill();
+    g.fillColor = C(20, 24, 28); g.rect(this.sx(0), this.sy(L2.h), L2.w, L2.h); g.fill();
+    for (const sc of L2.sectors) {
+      g.fillColor = C(sc.c[0], sc.c[1], sc.c[2]);
+      g.rect(this.sx(sc.x), this.sy(L2.h), sc.w, L2.h);
+      g.fill();
+    }
 
     // 网格：一次 stroke 画完全部线
     g.strokeColor = C(255, 255, 255, 12);
     g.lineWidth = 1;
-    for (let x = 0; x <= WORLD.w; x += 120) { g.moveTo(this.sx(x), this.sy(WORLD.h)); g.lineTo(this.sx(x), this.sy(0)); }
-    for (let y = 0; y <= WORLD.h; y += 120) { g.moveTo(this.sx(0), this.sy(y)); g.lineTo(this.sx(WORLD.w), this.sy(y)); }
+    for (let x = 0; x <= this.w.L.w; x += 120) { g.moveTo(this.sx(x), this.sy(this.w.L.h)); g.lineTo(this.sx(x), this.sy(0)); }
+    for (let y = 0; y <= this.w.L.h; y += 120) { g.moveTo(this.sx(0), this.sy(y)); g.lineTo(this.sx(this.w.L.w), this.sy(y)); }
     g.stroke();
 
     // 天花板 + 地脚线
-    g.fillColor = C(14, 17, 20); g.rect(this.sx(0), this.sy(WORLD.h), WORLD.w, 34); g.fill();
-    g.fillColor = C(52, 62, 70); g.rect(this.sx(0), this.sy(WORLD.h - 31), WORLD.w, 3); g.fill();
+    g.fillColor = C(14, 17, 20); g.rect(this.sx(0), this.sy(this.w.L.h), this.w.L.w, 34); g.fill();
+    g.fillColor = C(52, 62, 70); g.rect(this.sx(0), this.sy(this.w.L.h - 31), this.w.L.w, 3); g.fill();
 
     // 大厅危险条纹：同色合并成一次填充
     g.fillColor = C(255, 106, 61, 90);
-    for (let x = 1560; x < WORLD.w; x += 96) g.rect(this.sx(x), this.sy(10), 44, 10);
+    for (let x = L2.hall.line; x < L2.w; x += 96) g.rect(this.sx(x), this.sy(10), 44, 10);
     g.fill();
 
     // 掩体柱：按颜色分组，5 次填充 + 1 次描边
-    const cols = CFG.cols;
+    const cols = this.w.L.cols;
     g.fillColor = C(14, 17, 20, 200);
     for (const c of cols) g.circle(this.sx(c.x), this.sy(c.y) + 6, c.r);
     g.fill();
@@ -286,6 +289,12 @@ export class RendererV8 {
     g.stroke();
   }
 
+  /** 换关后重建静态层（地面/网格/柱子都是按关卡画的） */
+  rebuildStatic() {
+    this.stateSig = '';
+    this.drawStaticOnce();
+  }
+
   // ------------------------------------------------------------ 二、状态层（签名变了才画）
   private drawState() {
     const w = this.w;
@@ -297,7 +306,7 @@ export class RendererV8 {
     g.clear();
 
     // 压板
-    const pl = CFG.plate;
+    const pl = this.w.L.plate;
     g.fillColor = w.plateOn ? C(40, 92, 58, 220) : C(34, 42, 49, 220);
     g.rect(this.sx(pl.x), this.sy(pl.y + pl.h), pl.w, pl.h);
     g.fill();
@@ -315,41 +324,41 @@ export class RendererV8 {
     g.stroke();
 
     // 闸门：关着=橙色实心栏（按层数留缺口），开着=只剩淡轨道
-    const bar = CFG.gate;
+    const bar = this.w.L.gate;
     const closed = w.gateClosed();
-    const segH = (WORLD.h - 80) / CFG.gate.hp;
+    const segH = (this.w.L.h - 80) / this.w.L.gate.hp;
     const intact = C(255, 150, 70, 225);
     const broken = C(70, 78, 86, 80);
     const openCol = C(255, 150, 70, 34);
     if (closed) {
       // 完好层一次填充 / 已破层一次填充
       g.fillColor = intact;
-      for (let y = 40; y < WORLD.h - 40; y += 46) {
-        const layer = Math.min(CFG.gate.hp - 1, Math.floor((y - 40) / segH));
+      for (let y = 40; y < this.w.L.h - 40; y += 46) {
+        const layer = Math.min(this.w.L.gate.hp - 1, Math.floor((y - 40) / segH));
         if (layer < w.gateHp) g.rect(this.sx(bar.x), this.sy(y + 34), bar.w, 34);
       }
       g.fill();
       g.fillColor = broken;
-      for (let y = 40; y < WORLD.h - 40; y += 46) {
-        const layer = Math.min(CFG.gate.hp - 1, Math.floor((y - 40) / segH));
+      for (let y = 40; y < this.w.L.h - 40; y += 46) {
+        const layer = Math.min(this.w.L.gate.hp - 1, Math.floor((y - 40) / segH));
         if (layer >= w.gateHp) g.rect(this.sx(bar.x), this.sy(y + 34), bar.w, 34);
       }
       g.fill();
     } else {
       g.fillColor = openCol;
-      for (let y = 40; y < WORLD.h - 40; y += 46) g.rect(this.sx(bar.x), this.sy(y + 34), bar.w, 34);
+      for (let y = 40; y < this.w.L.h - 40; y += 46) g.rect(this.sx(bar.x), this.sy(y + 34), bar.w, 34);
       g.fill();
     }
     g.strokeColor = C(255, 170, 90, closed ? 200 : 80);
     g.lineWidth = 2;
-    g.moveTo(this.sx(bar.x), this.sy(WORLD.h - 40)); g.lineTo(this.sx(bar.x), this.sy(40));
-    g.moveTo(this.sx(bar.x + bar.w), this.sy(WORLD.h - 40)); g.lineTo(this.sx(bar.x + bar.w), this.sy(40));
+    g.moveTo(this.sx(bar.x), this.sy(this.w.L.h - 40)); g.lineTo(this.sx(bar.x), this.sy(40));
+    g.moveTo(this.sx(bar.x + bar.w), this.sy(this.w.L.h - 40)); g.lineTo(this.sx(bar.x + bar.w), this.sy(40));
     g.stroke();
 
     // 大厅落门
     if (w.level.lock) {
       g.fillColor = C(255, 106, 61, 235);
-      for (let y = 30; y < WORLD.h - 30; y += 34) g.rect(this.sx(CFG.hall.doorX), this.sy(y + 26), CFG.hall.doorW, 26);
+      for (let y = 30; y < this.w.L.h - 30; y += 34) g.rect(this.sx(this.w.L.hall.doorX), this.sy(y + 26), this.w.L.hall.doorW, 26);
       g.fill();
     }
   }
@@ -361,14 +370,14 @@ export class RendererV8 {
     g.clear();
 
     // 压板/闸门/落门的文字（位置动态，文字本身不贵）
-    const pl = CFG.plate;
+    const pl = this.w.L.plate;
     this.label(this.lx(pl.x + pl.w / 2), this.ly(pl.y + pl.h / 2),
       w.plateOn ? '压板 · 已压住' : '压板 · 需压砖', 14, w.plateOn ? C(190, 240, 200) : C(150, 165, 175));
-    const bar = CFG.gate;
+    const bar = this.w.L.gate;
     const closed = w.gateClosed();
-    this.label(this.lx(bar.x + bar.w / 2), this.ly(WORLD.h - 70),
-      closed ? '闸门 ' + w.gateHp + '/3' : '闸门 · 开', 14, closed ? C(255, 190, 130) : C(123, 224, 74, 220));
-    if (w.level.lock) this.label(this.lx(CFG.hall.doorX + CFG.hall.doorW / 2), this.ly(64), '已封锁', 14, C(255, 150, 120));
+    this.label(this.lx(bar.x + bar.w / 2), this.ly(this.w.L.h - 70),
+      closed ? '闸门 ' + w.gateHp + '/' + this.w.L.gate.hp : '闸门 · 开', 14, closed ? C(255, 190, 130) : C(123, 224, 74, 220));
+    if (w.level.lock) this.label(this.lx(this.w.L.hall.doorX + this.w.L.hall.doorW / 2), this.ly(64), '已封锁', 14, C(255, 150, 120));
 
     // ---- 砖：按材质合并填充（最多 4 次），描边/中线各合并成 1 次
     const bricks = w.bricks;
@@ -678,7 +687,7 @@ export class RendererV8 {
 
     const L = w.level;
     const step = Math.min(L.phase, 3);
-    this.label(ox + 14, oy - 18, '目标 ' + (step + 1) + '/4', 15, C(53, 214, 232), 'l');
+    this.label(ox + 14, oy - 18, '第 ' + (this.w.levelIdx + 1) + ' 关　目标 ' + (step + 1) + '/4', 15, C(53, 214, 232), 'l');
     this.label(ox + 288 - 14, oy - 18, Math.floor(L.time) + 's', 15, C(150, 165, 175), 'r');
     const obj = ['压出 2 块砖', '用砖压住压板，打开闸门', '穿过闸门，进入压缩机大厅', '打爆压缩机'][step];
     this.label(ox + 14, oy - 44, obj, 16, C(236, 242, 246), 'l');
@@ -766,7 +775,9 @@ export class RendererV8 {
         '受伤 ' + st.hurt + ' 次',
       ];
       for (let i = 0; i < lines.length; i++) this.label(0, 96 - i * 34, lines[i], i === 0 ? 20 : 18, C(210, 220, 228));
-      this.label(0, -DH / 2 + 110, '按 R 重开　按 T 回标题', 20, C(53, 214, 232));
+      const hasNext = this.w.levelIdx + 1 < LEVELS.length;
+      this.label(0, -DH / 2 + 110, win && hasNext ? '按 空格 进入下一关　R 重开　T 回标题'
+        : '按 R 重开　按 T 回标题', 20, C(53, 214, 232));
     }
 
     // 闪屏
@@ -826,7 +837,7 @@ export class RendererV8 {
     g.fill();
 
     this.label(0, 196, '垃圾吞噬者', 54, C(123, 224, 74));
-    this.label(0, 142, '单人 Demo　吞 → 压实 → 吐砖 → 喂爆', 20, C(140, 170, 186));
+    this.label(0, 142, '单人 Demo　2 关：分拣场（教程）+ 二号压缩机', 20, C(140, 170, 186));
 
     const lines = [
       'WASD / 方向键 移动，走过废料就吞进肚子',

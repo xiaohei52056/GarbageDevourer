@@ -10,7 +10,7 @@ import {
 } from 'cc';
 import { World } from './core/v8/World';
 import { RendererV8 } from './view/RendererV8';
-import { GameEvent } from './core/v8/Types';
+import { GameEvent, LEVELS } from './core/v8/Types';
 import { SfxV8 } from './audio/SfxV8';
 
 const { ccclass } = _decorator;
@@ -26,6 +26,7 @@ export class Boot extends Component {
   private sfx = new SfxV8();
   /** false = 停在开始界面 */
   private started = false;
+  private levelIdx = 0;
 
   private keys = new Set<number>();
   private joyId = -1;
@@ -144,7 +145,8 @@ export class Boot extends Component {
     const w = this.world;
     if (!w) return;
     if (e.keyCode === KeyCode.SPACE || e.keyCode === KeyCode.ENTER) {
-      if (!this.started) { this.startRun(); return; }
+      if (!this.started) { this.startRun(0); return; }
+      if (w.over && w.win && w.levelIdx + 1 < LEVELS.length) { this.startRun(w.levelIdx + 1); return; }
     }
     if (e.keyCode === KeyCode.KEY_M) {
       const m = this.sfx.toggleMute();
@@ -214,18 +216,20 @@ export class Boot extends Component {
     }
   }
 
-  /** 开始界面 → 开局 */
-  private startRun() {
+  /** 开始界面 → 开局（idx 指定从第几关开始） */
+  private startRun(idx = 0) {
     const w = this.world;
     const r = this.renderer;
     if (!w || !r) return;
     this.sfx.resume();
     this.started = true;
+    this.levelIdx = idx;
     r.titleMode = false;
     r.camX = 0;
     this.hitstop = 0;
     this.slow = 0;
-    w.reset((Date.now() & 0xffff) || 7);
+    w.loadLevel(idx, (Date.now() & 0xffff) || 7);
+    r.rebuildStatic();
     this.sfx.play('objective');
   }
 
@@ -241,10 +245,10 @@ export class Boot extends Component {
   private restart() {
     const w = this.world;
     if (!w) return;
-    w.reset((Date.now() & 0xffff) || 7);
+    w.loadLevel(this.levelIdx, (Date.now() & 0xffff) || 7);
     this.hitstop = 0;
     this.slow = 0;
-    if (this.renderer) this.renderer.camX = 0;
+    if (this.renderer) { this.renderer.camX = 0; this.renderer.rebuildStatic(); }
   }
 
   /** 截图/QA 场景：#spit 吐砖、#hall 大厅、#boss 阶段 2、#over 结算 */
@@ -301,7 +305,7 @@ export class Boot extends Component {
         if (code === 'KeyK') g.request('magnet');
         if (code === 'KeyE') g.request('guard');
       },
-      start() { self.startRun(); },
+      start(idx = 0) { self.startRun(idx); },
       title() { self.toTitle(); },
       get started() { return self.started; },
       restart() { self.restart(); },

@@ -1,0 +1,24 @@
+const fs = require("fs");
+const p = "tools/port-test.js";
+let s = fs.readFileSync(p, "utf8");
+const a = `  const w = new World(11, 1);
+  const p = w.player;
+  w.items.length = 0;
+  w.setMove(0, -1);
+  w.stepFor(0.5);
+  w.setMove(0, 0);
+  w.bricks.push({ x: w.L.plate.x + 40, y: w.L.plate.y + 40, mat: 'metal', r: 22 });
+  w.stepFor(2.5);
+  ok(w.level.phase >= 1, '第 2 关：压板压住后目标推进', { phase: w.level.phase });`;
+const b = `  const w = new World(11, 1);
+  const p = w.player;
+  w.items.length = 0;
+  w.stats.bricks = 2;               // 目标 1 已完成（压出 2 块砖）
+  w.bricks.push({ x: w.L.plate.x + 40, y: w.L.plate.y + 40, mat: 'metal', r: 22 });
+  w.stepFor(0.5);
+  ok(w.level.phase >= 1, '第 2 关：砖压住压板后目标推进', { phase: w.level.phase });
+  ok(w.plateOn === true, '第 2 关：砖压板判定成立');`;
+if (!s.includes(a)) throw new Error("miss block");
+s = s.replace(a, b);
+fs.writeFileSync(p, s, "utf8");
+console.log("test fixed");

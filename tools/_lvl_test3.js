@@ -1,0 +1,14 @@
+const fs = require("fs");
+const p = "tools/port-test.js";
+let s = fs.readFileSync(p, "utf8");
+const a = `  w.setMove(1, 0);
+  w.stepFor(4);
+  ok(p.x < w.L.w && p.y < w.L.h, '第 2 关：向右冲 4 秒仍在界内');`;
+const b = `  w.setMove(1, 0);
+  w.stepFor(9);
+  ok(p.x > w.L.gate.x + w.L.gate.w, '第 2 关：闸门开着能穿过去', { x: Math.round(p.x) });
+  ok(p.x < w.L.w && p.y < w.L.h, '第 2 关：向右冲 9 秒仍在界内');`;
+if (!s.includes(a)) throw new Error("miss block");
+s = s.replace(a, b);
+fs.writeFileSync(p, s, "utf8");
+console.log("ok");

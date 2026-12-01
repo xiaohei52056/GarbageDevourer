@@ -9,8 +9,8 @@
  */
 
 import {
-  Boss, Brick, CFG, Flying, GameEvent, Item, LevelState, MATS, MAT_NAME, Mat, Minion,
-  OBJ, Player, Stats, WORLD,
+  Boss, Brick, CFG, Flying, GameEvent, Item, LevelDef, LEVELS, LevelState, MATS, MAT_NAME,
+  Mat, Minion, OBJ, Player, Stats,
 } from './Types';
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
@@ -36,8 +36,11 @@ export class World {
   flying: Flying[] = [];
   minions: Minion[] = [];
   boss!: Boss;
+  /** 当前关卡配置 */
+  L: LevelDef = LEVELS[0];
+  levelIdx = 0;
   plateOn = false;
-  gateHp = CFG.gate.hp;
+  gateHp = LEVELS[0].gate.hp;
   level!: LevelState;
   stats!: Stats;
   t = 0;
@@ -50,7 +53,18 @@ export class World {
   private input = { mx: 0, my: 0 };
   private queue: string[] = [];
 
-  constructor(seed = 12345) { this.reset(seed); }
+  constructor(seed = 12345, levelIdx = 0) {
+    this.levelIdx = clamp(levelIdx, 0, LEVELS.length - 1);
+    this.L = LEVELS[this.levelIdx];
+    this.reset(seed);
+  }
+
+  /** 切关：换布局后重开（同一个种子也会得到不同局面，因为布局变了） */
+  loadLevel(idx: number, seed = this.seed) {
+    this.levelIdx = clamp(idx, 0, LEVELS.length - 1);
+    this.L = LEVELS[this.levelIdx];
+    this.reset(seed);
+  }
 
   // ---------------------------------------------------------------- 生命周期
   reset(seed = this.seed) {
@@ -65,12 +79,12 @@ export class World {
     this.flying.length = 0;
     this.minions.length = 0;
     this.plateOn = false;
-    this.gateHp = CFG.gate.hp;
+    this.gateHp = this.L.gate.hp;
     this.stats = { feed: 0, wrong: 0, kills: 0, bricks: 0, hurt: 0 };
     this.level = { phase: 0, time: 0, lock: false, done: false, grade: '', banner: '', bannerT: 0 };
 
     const p: Player = {
-      x: 320, y: 420, vx: 0, vy: 0, r: CFG.player.r, facing: 0,
+      x: this.L.start.x, y: this.L.start.y, vx: 0, vy: 0, r: CFG.player.r, facing: 0,
       belly: { metal: 0, plastic: 0, paper: 0, glass: 0 },
       rack: [],
       press: { mat: null, t: 0 },
@@ -82,22 +96,25 @@ export class World {
     this.players = [p];
 
     this.boss = {
-      x: 2100, y: 400, r: CFG.boss.r, hp: CFG.boss.hp, maxHp: CFG.boss.hp,
+      x: this.L.boss.x, y: this.L.boss.y, r: CFG.boss.r, hp: this.L.boss.hp, maxHp: this.L.boss.hp,
       mode: 'patrol', modeT: 0, open: false, mouthT: CFG.boss.mouthOpen, anim: 0,
-      hurt: 0, phase: 1, stun: 0, spawnT: CFG.boss.spawnEvery,
-      tx: 2100, ty: 400, chargeDir: 0, tele: null,
+      hurt: 0, phase: 1, stun: 0, spawnT: this.L.boss.spawnEvery,
+      tx: this.L.boss.x, ty: this.L.boss.y, chargeDir: 0, tele: null,
     };
 
-    // 废料场散料（只用 A 区，B/C 区缺料时靠小怪掉落补）
-    for (let i = 0; i < 34; i++) {
+    // 废料场散料（只铺 A 区，B/C 区缺料时靠小怪掉落补）
+    const F = this.L.field;
+    for (let i = 0; i < F.count; i++) {
       this.items.push({
-        x: this.rng.range(120, 860),
-        y: this.rng.range(140, 630),
+        x: this.rng.range(F.x0, F.x1),
+        y: this.rng.range(F.y0, F.y1),
         mat: MATS[i % 4],
         r: 14,
         rot: this.rng.range(0, Math.PI * 2),
       });
     }
+    this.level.banner = this.L.name;
+    this.level.bannerT = 2.8;
     this.emit({ type: 'toast', text: 'WASD 移动　J 吐砖　L 冲刺　K 磁吸　E 护盾' });
   }
 
@@ -185,10 +202,10 @@ export class World {
       }
     }
 
-    p.x = clamp(p.x + p.vx * dt, 40, WORLD.w - 40);
+    p.x = clamp(p.x + p.vx * dt, 40, this.L.w - 40);
     this.resolveCols(p);
-    if (this.level.lock && p.x < CFG.hall.line - p.r) { p.x = CFG.hall.line - p.r; p.vx = Math.max(0, p.vx); }
-    if (!this.level.lock && p.x > CFG.hall.line) {
+    if (this.level.lock && p.x < this.L.hall.line - p.r) { p.x = this.L.hall.line - p.r; p.vx = Math.max(0, p.vx); }
+    if (!this.level.lock && p.x > this.L.hall.line) {
       this.level.lock = true;
       this.level.bannerT = 2.2;
       this.level.banner = '大厅封锁 —— 打爆压缩机';
@@ -196,7 +213,7 @@ export class World {
       this.emit({ type: 'flash', color: '255,106,61' });
       this.emit({ type: 'toast', text: '身后闸门落下了，只能往前打' });
     }
-    p.y = clamp(p.y + p.vy * dt, 110, WORLD.h - 40);
+    p.y = clamp(p.y + p.vy * dt, 110, this.L.h - 40);
 
     // 冲刺撞 Boss
     if (p.dashT > 0 && !p.dashHit) {
@@ -209,7 +226,7 @@ export class World {
 
     // 闸门（关着时是墙）
     if (this.gateClosed()) {
-      const bar = CFG.gate;
+      const bar = this.L.gate;
       if (p.x + p.r > bar.x && p.x - p.r < bar.x + bar.w) {
         p.x = p.x < bar.x ? bar.x - p.r : bar.x + bar.w + p.r;
       }
@@ -258,7 +275,7 @@ export class World {
   /** 磁吸回收：压板上的砖钉住不动，其余砖拉到身边进砖架 */
   private recallBricks(dt: number) {
     const p = this.player;
-    const P = CFG.plate;
+    const P = this.L.plate;
     for (let i = this.bricks.length - 1; i >= 0; i--) {
       const br = this.bricks[i];
       const onPlate = br.x > P.x && br.x < P.x + P.w && br.y > P.y && br.y < P.y + P.h;
@@ -369,22 +386,22 @@ export class World {
       f.dist += CFG.spit.speed * dt;
 
       // 压板：飞进去就停住 = 压上
-      const P = CFG.plate;
+      const P = this.L.plate;
       if (f.x > P.x && f.x < P.x + P.w && f.y > P.y && f.y < P.y + P.h) { this.land(f); continue; }
 
       // 关着的闸门：撞上就停
-      if (this.gateClosed() && f.x + f.r > CFG.gate.x && f.x - f.r < CFG.gate.x + CFG.gate.w) {
-        f.x = f.vx > 0 ? CFG.gate.x - f.r : CFG.gate.x + CFG.gate.w + f.r;
+      if (this.gateClosed() && f.x + f.r > this.L.gate.x && f.x - f.r < this.L.gate.x + this.L.gate.w) {
+        f.x = f.vx > 0 ? this.L.gate.x - f.r : this.L.gate.x + this.L.gate.w + f.r;
         this.land(f); continue;
       }
       // 锁场后的大厅门
-      if (this.level.lock && f.x + f.r > CFG.hall.doorX && f.x - f.r < CFG.hall.doorX + CFG.hall.doorW) {
-        f.x = f.vx > 0 ? CFG.hall.doorX - f.r : CFG.hall.doorX + CFG.hall.doorW + f.r;
+      if (this.level.lock && f.x + f.r > this.L.hall.doorX && f.x - f.r < this.L.hall.doorX + this.L.hall.doorW) {
+        f.x = f.vx > 0 ? this.L.hall.doorX - f.r : this.L.hall.doorX + this.L.hall.doorW + f.r;
         this.land(f); continue;
       }
       // 掩体柱
       let hitCol = false;
-      for (const c of CFG.cols) {
+      for (const c of this.L.cols) {
         const d = dist(f.x, f.y, c.x, c.y), min = c.r + f.r;
         if (d < min) {
           if (d > 0.001) { f.x = c.x + ((f.x - c.x) / d) * min; f.y = c.y + ((f.y - c.y) / d) * min; }
@@ -420,9 +437,9 @@ export class World {
       }
 
       // 世界边界 / 射程
-      if (f.x < 24 || f.x > WORLD.w - 24 || f.y < 40 || f.y > WORLD.h - 24) {
-        f.x = clamp(f.x, 24, WORLD.w - 24);
-        f.y = clamp(f.y, 40, WORLD.h - 24);
+      if (f.x < 24 || f.x > this.L.w - 24 || f.y < 40 || f.y > this.L.h - 24) {
+        f.x = clamp(f.x, 24, this.L.w - 24);
+        f.y = clamp(f.y, 40, this.L.h - 24);
         this.land(f); continue;
       }
       if (f.dist >= CFG.spit.range) { this.land(f); continue; }
@@ -445,7 +462,7 @@ export class World {
     const b = this.boss;
     if (f.mat === 'metal') {
       this.stats.feed += 1;
-      this.damageBoss(CFG.boss.feedDmg, f.x, f.y, '卡齿轮', true);
+      this.damageBoss(this.L.boss.feedDmg, f.x, f.y, '卡齿轮', true);
       b.stun = CFG.boss.feedStun;
       b.mode = 'stun'; b.tele = null; b.modeT = CFG.boss.feedStun;
       this.emit({ type: 'toast', text: '金属砖卡进齿轮 —— 它僵直了' });
@@ -516,7 +533,7 @@ export class World {
 
   // ---------------------------------------------------------------- 小怪
   spawnMinion(x?: number, y?: number) {
-    if (this.minions.length >= CFG.boss.minionCap + 2) return;
+    if (this.minions.length >= this.L.boss.minionCap + 2) return;
     const b = this.boss;
     const a = this.rng.range(0, Math.PI * 2);
     const mx = x !== undefined ? x : b.x + Math.cos(a) * (b.r + 40);
@@ -618,8 +635,8 @@ export class World {
       const dx = b.tx - b.x, dy = b.ty - b.y;
       const dd = Math.hypot(dx, dy);
       if (dd < 24) {
-        b.tx = clamp(b.x + this.rng.range(-190, 190), 1760, WORLD.w - 160);
-        b.ty = clamp(b.y + this.rng.range(-150, 150), 180, WORLD.h - 180);
+        b.tx = clamp(b.x + this.rng.range(-190, 190), this.L.boss.aggroLine, this.L.w - 160);
+        b.ty = clamp(b.y + this.rng.range(-150, 150), 180, this.L.h - 180);
       } else {
         b.x += (dx / dd) * CFG.boss.speed * dt;
         b.y += (dy / dd) * CFG.boss.speed * dt;
@@ -659,8 +676,8 @@ export class World {
 
     // 吐小怪
     b.spawnT -= dt;
-    if (b.spawnT <= 0 && this.minions.length < CFG.boss.minionCap && this.level.lock) {
-      b.spawnT = CFG.boss.spawnEvery;
+    if (b.spawnT <= 0 && this.minions.length < this.L.boss.minionCap && this.level.lock) {
+      b.spawnT = this.L.boss.spawnEvery;
       for (let i = 0; i < CFG.boss.spawnCount; i++) this.spawnMinion();
       this.emit({ type: 'pop', x: b.x, y: b.y - b.r - 30, text: '吐小怪！', color: 'plastic', size: 16 });
       this.emit({ type: 'sfx', name: 'spawn' });
@@ -672,12 +689,12 @@ export class World {
   /** 世界边界 + 闸门 + 掩体柱（Boss 不许穿墙） */
   private applyBossPhysics() {
     const b = this.boss;
-    b.x = clamp(b.x, b.r + 16, WORLD.w - b.r - 16);
-    b.y = clamp(b.y, b.r + 16, WORLD.h - b.r - 16);
+    b.x = clamp(b.x, b.r + 16, this.L.w - b.r - 16);
+    b.y = clamp(b.y, b.r + 16, this.L.h - b.r - 16);
 
     // 闸门
     if (this.gateClosed()) {
-      const bar = CFG.gate;
+      const bar = this.L.gate;
       if (b.x + b.r > bar.x && b.x - b.r < bar.x + bar.w) {
         const penL = (b.x + b.r) - bar.x;
         const penR = (bar.x + bar.w) - (b.x - b.r);
@@ -693,13 +710,13 @@ export class World {
     }
     // 大厅门（锁场后是墙，Boss 也过不去）
     if (this.level.lock) {
-      const dr = CFG.hall;
+      const dr = this.L.hall;
       if (b.x + b.r > dr.doorX && b.x - b.r < dr.doorX + dr.doorW) {
         b.x = b.x < dr.doorX + dr.doorW / 2 ? dr.doorX - b.r : dr.doorX + dr.doorW + b.r;
       }
     }
     // 掩体柱
-    for (const c of CFG.cols) {
+    for (const c of this.L.cols) {
       const d = dist(b.x, b.y, c.x, c.y), min = c.r + b.r;
       if (d < min) {
         if (d <= 0.001) b.x = c.x + min;          // 正中重合：默认往右推
@@ -726,7 +743,7 @@ export class World {
   }
 
   private resolveCols(ent: { x: number; y: number; r: number }) {
-    for (const c of CFG.cols) {
+    for (const c of this.L.cols) {
       const d = dist(ent.x, ent.y, c.x, c.y), min = c.r + ent.r;
       if (d < min) {
         if (d <= 0.001) ent.x = c.x + min;
@@ -740,7 +757,7 @@ export class World {
 
   // ---------------------------------------------------------------- 压板 / 关卡
   private stepPlate() {
-    const P = CFG.plate;
+    const P = this.L.plate;
     let on = false;
     for (const p of this.players) {
       if (p.alive && p.x > P.x && p.x < P.x + P.w && p.y > P.y && p.y < P.y + P.h) on = true;
