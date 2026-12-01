@@ -128,16 +128,24 @@ export class World {
   objProgress(): [number, number] {
     const L = this.level, b = this.boss;
     switch (L.phase) {
-      case 0: return [Math.min(this.stats.bricks, 2), 2];
+      case 0: { const need = this.L.objBricks ?? 2; return [Math.min(this.stats.bricks, need), need]; }
       case 1: return [this.plateOn || this.gateHp <= 0 ? 1 : 0, 1];
       case 2: return [L.lock ? 1 : 0, 1];
       case 3: return [Math.round(b.maxHp - b.hp), b.maxHp];
       default: return [1, 1];
     }
   }
+  /** 本关第 i 步的目标文案（关卡没写就用全局 OBJ） */
+  objText(i: number): string {
+    const o = this.L.objectives;
+    if (o && o[i]) return o[i];
+    const k = Math.max(0, Math.min(OBJ.length - 1, i));
+    return OBJ[k].txt;
+  }
+
   objDone(): boolean {
     const L = this.level;
-    if (L.phase === 0) return this.stats.bricks >= 2;
+    if (L.phase === 0) return this.stats.bricks >= (this.L.objBricks ?? 2);
     if (L.phase === 1) return this.plateOn || this.gateHp <= 0;
     if (L.phase === 2) return L.lock;
     return this.over && this.win;
@@ -784,8 +792,8 @@ export class World {
     if (L.phase < OBJ.length - 1 && this.objDone()) {
       L.phase += 1;
       L.bannerT = 2.2;
-      L.banner = '✓ ' + OBJ[L.phase - 1].txt + '　完成';
-      this.emit({ type: 'toast', text: '下一个目标：' + OBJ[L.phase].txt });
+      L.banner = '✓ ' + this.objText(L.phase - 1) + '　完成';
+      this.emit({ type: 'toast', text: '下一个目标：' + this.objText(L.phase) });
       this.emit({ type: 'flash', color: '123,224,74' });
       this.emit({ type: 'shake', v: 5 });
       this.emit({ type: 'hitstop', t: 0.06 });

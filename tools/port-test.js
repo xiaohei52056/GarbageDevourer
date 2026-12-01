@@ -14,7 +14,7 @@ function ok(cond, name, extra) {
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
 
 function fresh(seed = 7) {
-  const w = new World(seed);
+  const w = new World(seed, 1);          // 分拣场（原第 1 关，现在是第 2 关）
   w.items.length = 0;          // 大多数断言不关心散料
   return w;
 }
@@ -30,7 +30,7 @@ function fresh(seed = 7) {
   ok(w.level.phase === 0, '目标链从第 1 步开始');
   ok(T.WORLD.w === 2400 && T.WORLD.h === 760, '世界 2400×760');
   ok(w.objProgress()[1] === 2, '目标 1 需要 2 块砖');
-  const w2 = new World(7);
+  const w2 = new World(7, 1);
   ok(w2.items.length === 34, 'A 区散料 34 件');
 }
 
@@ -355,8 +355,8 @@ function fresh(seed = 7) {
 
 // ---------------------------------------------------------------- 19. 确定性
 {
-  const a = new World(42);
-  const b = new World(42);
+  const a = new World(42, 1);
+  const b = new World(42, 1);
   const run = (w) => {
     w.setMove(1, -0.4);
     w.stepFor(2);
@@ -496,8 +496,8 @@ function fresh(seed = 7) {
 
 // ---------------------------------------------------------------- 28. 第二关（关卡数据化）
 {
-  const w = new World(7, 1);
-  ok(w.levelIdx === 1 && w.L.id === 2, '构造时可直接指定第 2 关', { idx: w.levelIdx });
+  const w = new World(7, 2);
+  ok(w.levelIdx === 2 && w.L.id === 3, '构造时可直接指定第 3 关', { idx: w.levelIdx });
   ok(w.L.w === 3000 && w.L.h === 760, '第 2 关世界 3000×760');
   ok(w.gateHp === 4, '第 2 关闸门 4 层');
   ok(w.player.x === 300 && w.player.y === 400, '第 2 关出生点 (300,400)');
@@ -514,15 +514,15 @@ function fresh(seed = 7) {
   ok(w.gateClosed() === false, '压住后闸门开');
 
   // 切关：从第 2 关回到第 1 关，布局同步回退
-  w.loadLevel(0, 7);
-  ok(w.levelIdx === 0 && w.L.w === 2400, 'loadLevel 切回第 1 关');
+  w.loadLevel(1, 7);
+  ok(w.levelIdx === 1 && w.L.w === 2400, 'loadLevel 切回第 2 关');
   ok(w.gateHp === 3 && w.player.x === 320, '切关后闸门层数/出生点重置');
   ok(w.bricks.length === 0 && w.flying.length === 0, '切关清空砖');
 }
 
 {
   // 第 2 关跑 8 秒不炸、目标链能推进到第 2 步
-  const w = new World(11, 1);
+  const w = new World(11, 2);
   const p = w.player;
   w.items.length = 0;
   w.stats.bricks = 2;               // 目标 1 已完成（压出 2 块砖）
@@ -536,6 +536,32 @@ function fresh(seed = 7) {
   ok(p.x > w.L.gate.x + w.L.gate.w, '第 2 关：闸门开着能穿过去', { x: Math.round(p.x) });
   ok(p.x < w.L.w && p.y < w.L.h, '第 2 关：向右冲 9 秒仍在界内');
   ok(Number.isFinite(p.x) && Number.isFinite(p.y), '第 2 关：坐标没有 NaN');
+}
+
+// ---------------------------------------------------------------- 29. 第 1 关：教学关
+{
+  const w = new World(7, 0);
+  ok(w.levelIdx === 0 && w.L.id === 1, '第 1 关是教学关');
+  ok(w.L.w === 2000 && w.L.h === 760, '教学关 2000×760');
+  ok(w.gateHp === 1, '教学关闸门只有 1 层');
+  ok(w.boss.maxHp === 190, '教学关 Boss 190 血（一块金属砖）');
+  ok(w.items.length === 40, '教学关散料 40 件');
+  ok(w.objProgress()[1] === 1, '教学关第 1 步只要 1 块砖');
+  ok(w.objText(0).indexOf('1 块砖') >= 0, '教学关目标文案走关卡数据', { t: w.objText(0) });
+  ok(w.objText(2).indexOf('闸门') >= 0, '教学关第 3 步文案', { t: w.objText(2) });
+
+  w.items.length = 0;
+  w.stats.bricks = 1;
+  w.step(1 / 60);
+  ok(w.level.phase === 1, '教学关：压出 1 块砖就完成第 1 步', { phase: w.level.phase });
+
+  w.level.lock = true;
+  w.stepFor(12);
+  ok(w.minions.length === 0, '教学关锁场后也不刷小怪');
+
+  w.damageBoss(190, w.boss.x, w.boss.y, '喂食');
+  ok(w.boss.hp <= 0, '教学关一块金属砖打爆 Boss', { hp: w.boss.hp });
+  ok(w.over === true && w.win === true, '教学关打完即通关');
 }
 
 // ---------------------------------------------------------------- 20. 事件流

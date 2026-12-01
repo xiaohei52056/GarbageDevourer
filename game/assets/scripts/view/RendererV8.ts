@@ -689,7 +689,7 @@ export class RendererV8 {
     const step = Math.min(L.phase, 3);
     this.label(ox + 14, oy - 18, '第 ' + (this.w.levelIdx + 1) + ' 关　目标 ' + (step + 1) + '/4', 15, C(53, 214, 232), 'l');
     this.label(ox + 288 - 14, oy - 18, Math.floor(L.time) + 's', 15, C(150, 165, 175), 'r');
-    const obj = ['压出 2 块砖', '用砖压住压板，打开闸门', '穿过闸门，进入压缩机大厅', '打爆压缩机'][step];
+    const obj = w.objText(step);
     this.label(ox + 14, oy - 44, obj, 16, C(236, 242, 246), 'l');
     const pr = w.objProgress();
     const k = pr[1] ? Math.min(1, pr[0] / pr[1]) : 0;
@@ -837,7 +837,7 @@ export class RendererV8 {
     g.fill();
 
     this.label(0, 196, '垃圾吞噬者', 54, C(123, 224, 74));
-    this.label(0, 142, '单人 Demo　2 关：分拣场（教程）+ 二号压缩机', 20, C(140, 170, 186));
+    this.label(0, 142, '单人 Demo　3 关：前厅（教学）→ 分拣场 → 二号压缩机', 20, C(140, 170, 186));
 
     const lines = [
       'WASD / 方向键 移动，走过废料就吞进肚子',

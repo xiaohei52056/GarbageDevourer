@@ -263,6 +263,11 @@ export class Boot extends Component {
     if (!scen) return;
     this.started = true;
     if (this.renderer) this.renderer.titleMode = false;
+    // hall/boss/over 这几个截图场景的坐标是按第 2 关（2400 宽）写的
+    if (hash.indexOf('hall') >= 0 || hash.indexOf('boss') >= 0 || hash.indexOf('over') >= 0) {
+      w.loadLevel(1, 7);
+      if (this.renderer) this.renderer.rebuildStatic();
+    }
     const run = (n: number) => { for (let i = 0; i < n; i++) this.update(1 / 60); };
     if (hash.indexOf('spit') >= 0) {
       w.player.rack.push('metal', 'paper');
