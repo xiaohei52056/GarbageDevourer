@@ -1,0 +1,27 @@
+{
+  "_note": "《垃圾吞噬者》V2.0 垃圾配置表。数值与设计文档 §7.2 一致；可直接被 Cocos 侧 ConfigLoader 读取。",
+  "_schema": 1,
+  "garbage": [
+    { "id": "G01", "key": "iron",   "name": "铁片",   "material": "metal",   "mass": 2,   "value": 6,  "exp": 3,  "magnetizable": true,  "fragile": false, "radius": 16, "shape": "plate",  "zones": ["A", "B"] },
+    { "id": "G02", "key": "screw",  "name": "螺丝组件", "material": "metal",   "mass": 1.5, "value": 10, "exp": 4,  "magnetizable": true,  "fragile": false, "radius": 13, "shape": "screw",  "zones": ["B"] },
+    { "id": "G03", "key": "can",    "name": "易拉罐",  "material": "metal",   "mass": 1,   "value": 7,  "exp": 3,  "magnetizable": false, "fragile": false, "radius": 14, "shape": "can",    "zones": ["A", "B"], "note": "铝制，普通磁铁不吸引。此条为教学关键，不可改为 true。" },
+    { "id": "G04", "key": "motor",  "name": "废旧电机", "material": "metal",  "mass": 6,   "value": 22, "exp": 12, "magnetizable": false, "fragile": false, "radius": 22, "shape": "motor",  "zones": ["B"], "note": "复合物件，首版整体吞噬，不做拆件。" },
+    { "id": "G05", "key": "bottle", "name": "塑料瓶",  "material": "plastic", "mass": 1,   "value": 7,  "exp": 3,  "magnetizable": false, "fragile": false, "radius": 15, "shape": "bottle", "zones": ["A", "C"] },
+    { "id": "G06", "key": "bucket", "name": "塑料桶",  "material": "plastic", "mass": 4,   "value": 15, "exp": 7,  "magnetizable": false, "fragile": false, "radius": 20, "shape": "bucket", "zones": ["C", "F"] },
+    { "id": "G07", "key": "box",    "name": "纸箱",   "material": "paper",   "mass": 2.5, "value": 9,  "exp": 4,  "magnetizable": false, "fragile": false, "radius": 19, "shape": "box",    "zones": ["A", "C", "F"] },
+    { "id": "G08", "key": "paper",  "name": "报纸",   "material": "paper",   "mass": 0.8, "value": 5,  "exp": 2,  "magnetizable": false, "fragile": false, "radius": 15, "shape": "paper",  "zones": ["A", "C"] },
+    { "id": "G09", "key": "gbot",   "name": "玻璃瓶",  "material": "glass",   "mass": 1.8, "value": 10, "exp": 4,  "magnetizable": false, "fragile": true,  "radius": 15, "shape": "gbot",   "zones": ["D"] },
+    { "id": "G10", "key": "jar",    "name": "玻璃罐",  "material": "glass",   "mass": 3,   "value": 14, "exp": 6,  "magnetizable": false, "fragile": true,  "radius": 18, "shape": "jar",    "zones": ["D"] }
+  ],
+  "materials": {
+    "metal":   { "name": "金属", "color": "#8FA6B8", "capacity": 20 },
+    "plastic": { "name": "塑料", "color": "#F08A3C", "capacity": 20 },
+    "paper":   { "name": "纸",   "color": "#E8D9B5", "capacity": 20 },
+    "glass":   { "name": "玻璃", "color": "#7FD8C4", "capacity": 20 }
+  },
+  "purity": [
+    { "count": 3, "multiplier": 1.2 },
+    { "count": 5, "multiplier": 1.5 },
+    { "count": 8, "multiplier": 1.8 }
+  ]
+}

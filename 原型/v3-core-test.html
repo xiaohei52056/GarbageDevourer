@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>垃圾吞噬者 V3 内核验证 · 吞-压-吐-喂</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0e11;overflow:hidden;font-family:-apple-system,"Microsoft YaHei",sans-serif}
+  #wrap{position:relative;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center}
+  canvas{background:#101418;touch-action:none}
+
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="cv"></canvas></div>
+
+<script>
+'use strict';
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const W = 1334, H = 750;
+let scale = 1;
+
+function fit() {
+  const s = Math.min(window.innerWidth / W, window.innerHeight / H);
+  scale = s;
+  cv.width = W; cv.height = H;
+  cv.style.width = (W * s) + 'px';
+  cv.style.height = (H * s) + 'px';
+}
+window.addEventListener('resize', fit); fit();
+
+// ------------------------------------------------------------------ 配置
+const MAT = {
+  metal:   { name: '金属', color: '#8FA6B8', brickMass: 4.0, brickR: 26, tag: '压板 / 卡齿轮' },
+  plastic: { name: '塑料', color: '#F08A3C', brickMass: 1.2, brickR: 24, tag: '轻，垫高 / 反弹' },
+  paper:   { name: '纸',   color: '#E8D9B5', brickMass: 0.6, brickR: 22, tag: '极轻，堵风口' },
+  glass:   { name: '玻璃', color: '#7FD8C4', brickMass: 2.0, brickR: 23, tag: '脆，折射激光' },
+};
+const KEYS = ['metal', 'plastic', 'paper', 'glass'];
+const CFG = {
+  swallowR: 72,
+  pressNeed: 3,          // 同材质 3 件自动压砖
+  pressTime: 0.6,        // 压实耗时，期间减速
+  pressSlow: 0.4,
+  racks: 4,              // 砖架容量
+  spitSpeed: 620,
+  plate: { x: 620, y: 470, w: 150, h: 70 },
+  barrier: { x: 880, y: 0, w: 34, h: 750 },
+  boss: { x: 1130, y: 375, r: 92, mouthR: 62, gears: 3, openTime: 1.6, closeTime: 2.6 },
+};
+
+// ------------------------------------------------------------------ 状态
+let G;
+function reset() {
+  G = {
+    t: 0, state: 'play', over: false, win: false,
+    player: { x: 170, y: 590, vx: 0, vy: 0, r: 24, hp: 100, facing: 0 },
+    items: [], bricks: [], flying: [],
+    belly: { metal: 0, plastic: 0, paper: 0, glass: 0 },
+    press: { mat: null, t: 0, total: 0 },
+    rack: [],
+    plate: { on: false, byBrick: false },
+    boss: { x: CFG.boss.x, y: CFG.boss.y, gear: CFG.boss.gears, open: false, timer: 1.2, anim: 0, hurt: 0, shove: 0 },
+    fx: [], texts: [], toast: { txt: '', t: 0 }, shake: 0,
+    fed: { metal: 0, wrong: 0 }, hits: 0,
+  };
+  // 撒料：每个材质 5 件
+  const spots = [
+    [300, 300], [430, 220], [250, 430], [520, 330], [640, 250],
+    [330, 640], [560, 570], [470, 660], [700, 620], [760, 380],
+    [200, 200], [390, 520], [600, 450], [690, 300], [520, 150],
+    [780, 520], [300, 520], [640, 680], [430, 380], [240, 660],
+  ];
+  spots.forEach((p, i) => {
+    const mat = KEYS[i % 4];
+    G.items.push({ x: p[0], y: p[1], mat, r: 14, rot: Math.random() * 6.28, st: 'idle' });
+  });
+  msg('先吞 3 件同材质 —— 会自动压实成一块砖');
+}
+function msg(t) { G.toast = { txt: t, t: 0 }; }
+function burst(x, y, c, n, spd) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * 6.283, s = spd * (.3 + Math.random() * .7);
+    G.fx.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: .4, max: .4, r: 2 + Math.random() * 3, c });
+  }
+}
+function pop(x, y, txt, c) { G.texts.push({ x, y, txt, c, t: 0, life: .9 }); }
+
+// ------------------------------------------------------------------ 输入
+const keys = {};
+addEventListener('keydown', (e) => {
+  keys[e.code] = true;
+  if (e.code === 'Space' && (G.over || G.state === 'title')) { reset(); return; }
+  if (e.code === 'KeyE') spit();
+  if (e.code === 'KeyR') reset();
+});
+addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+const touch = { id: -1, ox: 0, oy: 0, x: 0, y: 0, active: false };
+function toLocal(ev) {
+  const r = cv.getBoundingClientRect();
+  return { x: (ev.clientX - r.left) / scale, y: (ev.clientY - r.top) / scale };
+}
+cv.addEventListener('pointerdown', (ev) => {
+  const p = toLocal(ev);
+  if (G.over) { reset(); return; }
+  // 右下：吐砖按钮
+  if (Math.hypot(p.x - (W - 130), p.y - (H - 120)) < 88) { spit(); return; }
+  if (p.x < 300 && p.y > H - 260) { touch.id = ev.pointerId; touch.ox = p.x; touch.oy = p.y; touch.active = true; return; }
+});
+cv.addEventListener('pointermove', (ev) => {
+  if (!touch.active || ev.pointerId !== touch.id) return;
+  const p = toLocal(ev);
+  let dx = p.x - touch.ox, dy = p.y - touch.oy;
+  const len = Math.hypot(dx, dy), max = 56;
+  if (len > max) { dx = dx / len * max; dy = dy / len * max; }
+  touch.x = dx / max; touch.y = dy / max;
+});
+cv.addEventListener('pointerup', (ev) => { if (ev.pointerId === touch.id) { touch.active = false; touch.x = touch.y = 0; touch.id = -1; } });
+
+// ------------------------------------------------------------------ 动作
+function spit() {
+  if (G.state !== 'play' || !G.rack.length) return;
+  const mat = G.rack.shift();
+  const p = G.player;
+  const a = p.facing;
+  G.flying.push({
+    x: p.x + Math.cos(a) * 34, y: p.y + Math.sin(a) * 34,
+    vx: Math.cos(a) * CFG.spitSpeed, vy: Math.sin(a) * CFG.spitSpeed,
+    mat, r: MAT[mat].brickR, t: 0,
+  });
+  G.shake = 2;
+  burst(p.x + Math.cos(a) * 30, p.y + Math.sin(a) * 30, MAT[mat].color, 6, 130);
+}
+
+function pressTick(dt) {
+  const b = G.belly;
+  if (G.press.mat) {
+    G.press.t += dt;
+    if (G.press.t >= CFG.pressTime) {
+      const mat = G.press.mat;
+      G.press.mat = null; G.press.t = 0;
+      if (G.rack.length < CFG.racks) {
+        G.rack.push(mat);
+        pop(G.player.x, G.player.y - 46, '压实：' + MAT[mat].name + '砖', MAT[mat].color);
+        burst(G.player.x, G.player.y, MAT[mat].color, 14, 180);
+      } else {
+        msg('砖架满了（4 块）—— 先吐出去再压');
+        G.belly[mat] += CFG.pressNeed; // 退回
+      }
+    }
+    return;
+  }
+  for (const k of KEYS) {
+    if (b[k] >= CFG.pressNeed) {
+      b[k] -= CFG.pressNeed;
+      G.press.mat = k; G.press.t = 0;
+      G.press.total = CFG.pressTime;
+      break;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ 主循环
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+
+function update(dt) {
+  if (G.state !== 'play') return;
+  G.t += dt;
+  const p = G.player;
+  const boss = G.boss;
+
+  // Boss 张嘴节拍
+  boss.timer -= dt;
+  if (boss.timer <= 0) {
+    boss.open = !boss.open;
+    boss.timer = boss.open ? CFG.boss.openTime : CFG.boss.closeTime;
+    if (boss.open) msg('进料口张开了 —— 把砖吐进去');
+  }
+  boss.anim += ((boss.open ? 1 : 0) - boss.anim) * Math.min(1, dt * 9);
+  boss.hurt = Math.max(0, boss.hurt - dt);
+  boss.shove = Math.max(0, boss.shove - dt);
+
+  pressTick(dt);
+
+  // 移动
+  let ax = 0, ay = 0;
+  if (touch.active) { ax = touch.x; ay = touch.y; }
+  else {
+    if (keys.KeyA || keys.ArrowLeft) ax -= 1;
+    if (keys.KeyD || keys.ArrowRight) ax += 1;
+    if (keys.KeyW || keys.ArrowUp) ay -= 1;
+    if (keys.KeyS || keys.ArrowDown) ay += 1;
+  }
+  const len = Math.hypot(ax, ay);
+  if (len > 1) { ax /= len; ay /= len; }
+  let spd = 250 * (G.press.mat ? CFG.pressSlow : 1);
+  if (boss.shove > 0) spd *= 1.6;
+  const k = Math.min(1, dt * 12);
+  p.vx += (ax * spd - p.vx) * k;
+  p.vy += (ay * spd - p.vy) * k;
+  if (len > .1) p.facing = Math.atan2(ay, ax);
+  p.x += p.vx * dt; p.y += p.vy * dt;
+  p.x = clamp(p.x, 40, W - 40); p.y = clamp(p.y, 60, H - 40);
+
+  // 障碍：闸门 + 已落地的砖
+  if (!plateOpen()) {
+    const b = CFG.barrier;
+    if (p.x + p.r > b.x && p.x - p.r < b.x + b.w) {
+      if (p.x < b.x) p.x = b.x - p.r; else p.x = b.x + b.w + p.r;
+    }
+  }
+  for (const br of G.bricks) {
+    const d = Math.hypot(p.x - br.x, p.y - br.y);
+    const minD = br.r + p.r;
+    if (d < minD) {
+      const ux = (p.x - br.x) / (d || 1), uy = (p.y - br.y) / (d || 1);
+      p.x = br.x + ux * minD; p.y = br.y + uy * minD;
+    }
+  }
+
+  // 吞噬
+  for (let i = G.items.length - 1; i >= 0; i--) {
+    const it = G.items[i];
+    const d = Math.hypot(it.x - p.x, it.y - p.y);
+    if (d < CFG.swallowR) {
+      it.st = 'in'; it.t = 0;
+      G.belly[it.mat]++;
+      burst(it.x, it.y, MAT[it.mat].color, 5, 120);
+      pop(it.x, it.y - 12, MAT[it.mat].name + ' +1', MAT[it.mat].color);
+      G.items.splice(i, 1);
+    }
+  }
+
+  // 飞行中的砖
+  for (let i = G.flying.length - 1; i >= 0; i--) {
+    const f = G.flying[i];
+    f.t += dt;
+    f.vy += 240 * dt; // 轻微重力，抛物线更好瞄
+    f.x += f.vx * dt; f.y += f.vy * dt;
+
+    // 进嘴里？
+    const dm = Math.hypot(f.x - boss.x, f.y - boss.y);
+    if (dm < CFG.boss.mouthR + f.r) {
+      if (boss.open) { feed(f); G.flying.splice(i, 1); continue; }
+      // 闭合：弹回，变成地上的砖
+      f.vx *= -.3; f.vy = -120;
+    }
+    // 撞墙 / 出界 / 落地
+    if (f.y > H - 30) { f.y = H - 30; land(f); G.flying.splice(i, 1); continue; }
+    if (f.x < 20 || f.x > W - 20 || f.y < 40 || f.t > 3) { land(f); G.flying.splice(i, 1); continue; }
+  }
+
+  // 压板
+  const pl = CFG.plate;
+  const onByPlayer = p.x > pl.x && p.x < pl.x + pl.w && p.y > pl.y && p.y < pl.y + pl.h;
+  let onByBrick = false;
+  for (const br of G.bricks) {
+    if (br.x > pl.x && br.x < pl.x + pl.w && br.y > pl.y && br.y < pl.y + pl.h) onByBrick = true;
+  }
+  const wasOn = G.plate.on;
+  G.plate.on = onByPlayer || onByBrick;
+  G.plate.byBrick = onByBrick;
+  if (G.plate.on && !wasOn) msg('闸门开了 —— 砖压着就是常开');
+
+  // Boss 碰伤
+  const db = Math.hypot(p.x - boss.x, p.y - boss.y);
+  if (db < CFG.boss.r + p.r && boss.shove > 0) {
+    p.x += (p.x - boss.x) * .12; p.y += (p.y - boss.y) * .12;
+    p.hp -= dt * 22;
+  }
+
+  // 特效
+  for (let i = G.fx.length - 1; i >= 0; i--) {
+    const f = G.fx[i];
+    f.x += f.vx * dt; f.y += f.vy * dt;
+    f.vx *= .94; f.vy *= .94; f.life -= dt;
+    if (f.life <= 0) G.fx.splice(i, 1);
+  }
+  for (let i = G.texts.length - 1; i >= 0; i--) {
+    const t = G.texts[i]; t.t += dt; t.y -= 30 * dt;
+    if (t.t > t.life) G.texts.splice(i, 1);
+  }
+  if (G.toast.t !== undefined) G.toast.t += dt;
+  G.shake = Math.max(0, G.shake - dt * 24);
+  if (p.hp <= 0) { p.hp = 0; G.over = true; G.win = false; }
+}
+
+function plateOpen() { return G.plate.on; }
+
+function land(f) {
+  G.bricks.push({ x: f.x, y: f.y, mat: f.mat, r: f.r, born: G.t });
+  burst(f.x, f.y, MAT[f.mat].color, 8, 150);
+}
+
+function feed(f) {
+  const boss = G.boss;
+  boss.hurt = .35; G.shake = 8;
+  if (f.mat === 'metal') {
+    boss.gear = Math.max(0, boss.gear - 1);
+    G.fed.metal++;
+    burst(boss.x - 40, boss.y, '#FFC53D', 26, 260);
+    pop(boss.x, boss.y - 110, '齿轮卡死 -1', '#FFC53D');
+    msg('金属砖卡住齿轮（剩 ' + boss.gear + ' 个）');
+    if (boss.gear === 0) { G.over = true; G.win = true; }
+  } else {
+    G.fed.wrong++;
+    boss.gear = Math.min(CFG.boss.gears, boss.gear + 1);
+    boss.shove = .8;
+    G.player.hp -= 8;
+    burst(boss.x - 40, boss.y, MAT[f.mat].color, 20, 220);
+    pop(boss.x, boss.y - 110, '喂错了！', '#FF6A3D');
+    msg('材质不对：它把砖吐回来，还顶掉了一个齿轮');
+  }
+}
+
+// ------------------------------------------------------------------ 绘制
+function draw() {
+  const g = ctx;
+  g.save();
+  g.clearRect(0, 0, W, H);
+  const sh = G.shake;
+  g.translate((Math.random() - .5) * sh * 2, (Math.random() - .5) * sh * 2);
+
+  // 地面
+  g.fillStyle = '#171c21'; g.fillRect(0, 0, W, H);
+  // 区带
+  g.fillStyle = '#1b2127'; g.fillRect(0, 0, 860, H);
+  g.fillStyle = '#1f262d'; g.fillRect(880, 0, W - 880, H);
+
+  // 压板
+  const pl = CFG.plate;
+  g.strokeStyle = G.plate.on ? '#7BE04A' : '#3d4a54';
+  g.lineWidth = 4;
+  g.strokeRect(pl.x, pl.y, pl.w, pl.h);
+  g.fillStyle = G.plate.on ? 'rgba(123,224,74,.16)' : 'rgba(255,255,255,.03)';
+  g.fillRect(pl.x, pl.y, pl.w, pl.h);
+  g.fillStyle = G.plate.on ? '#7BE04A' : '#5d6b76';
+  g.font = '13px sans-serif'; g.textAlign = 'center';
+  g.fillText('压板：站上去 / 压块砖', pl.x + pl.w / 2, pl.y + pl.h / 2 + 4);
+
+  // 闸门
+  if (!G.plate.on) {
+    g.fillStyle = '#4a5560'; g.fillRect(CFG.barrier.x, 0, CFG.barrier.w, H);
+    g.fillStyle = '#FF6A3D';
+    for (let y = 20; y < H; y += 46) g.fillRect(CFG.barrier.x + 4, y, CFG.barrier.w - 8, 18);
+  } else {
+    g.strokeStyle = 'rgba(123,224,74,.35)'; g.lineWidth = 2;
+    g.strokeRect(CFG.barrier.x, 0, CFG.barrier.w, H);
+  }
+
+  // 地上垃圾
+  for (const it of G.items) {
+    const c = MAT[it.mat].color;
+    g.save(); g.translate(it.x, it.y); g.rotate(it.rot);
+    g.fillStyle = c;
+    if (it.mat === 'metal') { g.fillRect(-12, -8, 24, 16); }
+    else if (it.mat === 'plastic') { g.beginPath(); g.arc(0, 0, 12, 0, 6.28); g.fill(); }
+    else if (it.mat === 'paper') { g.fillRect(-13, -9, 26, 18); }
+    else { g.beginPath(); g.moveTo(0, -13); g.lineTo(11, 8); g.lineTo(-11, 8); g.closePath(); g.fill(); }
+    g.restore();
+    g.strokeStyle = 'rgba(0,0,0,.35)'; g.lineWidth = 1.5;
+    g.beginPath(); g.arc(it.x, it.y, 15, 0, 6.28); g.stroke();
+  }
+
+  // 已落地的砖
+  for (const br of G.bricks) {
+    const c = MAT[br.mat].color;
+    g.fillStyle = c;
+    g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = 3;
+    g.beginPath();
+    const s = br.r;
+    g.roundRect ? g.roundRect(br.x - s, br.y - s * .78, s * 2, s * 1.56, 7) : g.rect(br.x - s, br.y - s * .78, s * 2, s * 1.56);
+    g.fill(); g.stroke();
+    // 压痕
+    g.strokeStyle = 'rgba(0,0,0,.18)'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(br.x - s * .6, br.y - s * .2); g.lineTo(br.x + s * .6, br.y - s * .2); g.stroke();
+  }
+
+  // 飞行砖
+  for (const f of G.flying) {
+    g.fillStyle = MAT[f.mat].color;
+    g.beginPath(); g.arc(f.x, f.y, f.r, 0, 6.28); g.fill();
+    g.strokeStyle = 'rgba(0,0,0,.4)'; g.lineWidth = 2; g.stroke();
+  }
+
+  // Boss
+  const b = G.boss;
+  g.save();
+  // 机身
+  g.fillStyle = b.hurt > 0 ? '#9a6a5a' : '#39434c';
+  g.beginPath(); g.arc(b.x, b.y, CFG.boss.r, 0, 6.28); g.fill();
+  g.strokeStyle = '#5a6874'; g.lineWidth = 4; g.stroke();
+  // 进料口（左侧开口，向下张开）
+  const mo = b.anim;
+  const jaw = 0.35 + mo * 0.85;
+  g.fillStyle = '#0c1014';
+  g.beginPath();
+  g.moveTo(b.x - CFG.boss.r * .92, b.y);
+  g.arc(b.x, b.y, CFG.boss.r * .92, Math.PI - jaw, Math.PI + jaw);
+  g.closePath(); g.fill();
+  g.strokeStyle = mo > .5 ? '#FF6A3D' : '#2a333b'; g.lineWidth = 3; g.stroke();
+  // 齿
+  g.fillStyle = '#8FA6B8';
+  for (let i = -3; i <= 3; i++) {
+    const a = Math.PI + i * (jaw / 3.6);
+    const x = b.x + Math.cos(a) * CFG.boss.r * .78, y = b.y + Math.sin(a) * CFG.boss.r * .78;
+    g.fillRect(x - 4, y - 4, 8, 8);
+  }
+  // 齿轮指示
+  for (let i = 0; i < CFG.boss.gears; i++) {
+    const cx = b.x + 44 + i * 26, cy = b.y + 58;
+    g.beginPath(); g.arc(cx, cy, 9, 0, 6.28);
+    g.fillStyle = i < b.gear ? '#FFC53D' : '#39434c'; g.fill();
+    g.strokeStyle = '#0c1014'; g.lineWidth = 2; g.stroke();
+  }
+  g.fillStyle = '#5d6b76'; g.font = '12px sans-serif'; g.textAlign = 'center';
+  g.fillText(b.open ? '进料口：开' : '进料口：关', b.x, b.y - CFG.boss.r - 18);
+  g.restore();
+
+  // 玩家
+  const p = G.player;
+  g.strokeStyle = 'rgba(53,214,232,.22)'; g.lineWidth = 2;
+  g.beginPath(); g.arc(p.x, p.y, CFG.swallowR, 0, 6.28); g.stroke();
+  g.fillStyle = '#2e363e';
+  g.beginPath(); g.arc(p.x, p.y, p.r, 0, 6.28); g.fill();
+  g.strokeStyle = '#35D6E8'; g.lineWidth = 3; g.stroke();
+  // 朝向嘴
+  const mx = p.x + Math.cos(p.facing) * (p.r + 6), my = p.y + Math.sin(p.facing) * (p.r + 6);
+  g.fillStyle = '#35D6E8'; g.beginPath(); g.arc(mx, my, 8, 0, 6.28); g.fill();
+  // 压实环
+  if (G.press.mat) {
+    const pr = G.press.t / G.press.total;
+    g.strokeStyle = MAT[G.press.mat].color; g.lineWidth = 5;
+    g.beginPath(); g.arc(p.x, p.y, p.r + 14, -1.57, -1.57 + 6.28 * pr); g.stroke();
+  }
+
+  // 粒子 / 文字
+  for (const f of G.fx) {
+    g.globalAlpha = Math.max(0, f.life / f.max);
+    g.fillStyle = f.c; g.beginPath(); g.arc(f.x, f.y, f.r, 0, 6.28); g.fill();
+  }
+  g.globalAlpha = 1;
+  g.textAlign = 'center';
+  for (const t of G.texts) {
+    g.globalAlpha = Math.max(0, 1 - t.t / t.life);
+    g.fillStyle = t.c; g.font = 'bold 16px sans-serif';
+    g.fillText(t.txt, t.x, t.y);
+  }
+  g.globalAlpha = 1;
+
+  drawHud();
+  if (G.over) drawOver();
+  g.restore();
+}
+
+function drawHud() {
+  const g = ctx;
+  // 左上：胃袋
+  g.textAlign = 'left';
+  g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(16, 14, 330, 92);
+  g.fillStyle = '#8e9ba6'; g.font = '12px sans-serif';
+  g.fillText('胃袋（同材质满 3 件自动压实）', 26, 32);
+  KEYS.forEach((k, i) => {
+    const x = 26 + i * 80, y = 46;
+    g.fillStyle = 'rgba(0,0,0,.4)'; g.fillRect(x, y, 70, 46);
+    g.fillStyle = MAT[k].color;
+    g.fillRect(x, y, 6, 46);
+    g.fillStyle = '#e8eef2'; g.font = 'bold 20px sans-serif';
+    g.fillText(String(G.belly[k]), x + 16, y + 30);
+    g.fillStyle = MAT[k].color; g.font = '11px sans-serif';
+    g.fillText(MAT[k].name, x + 40, y + 30);
+  });
+
+  // 砖架
+  const rx = 16, ry = 116;
+  g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(rx, ry, 330, 62);
+  g.fillStyle = '#8e9ba6'; g.font = '12px sans-serif';
+  g.fillText('砖架 ' + G.rack.length + '/' + CFG.racks + '　按 E 或点右下吐出', rx + 10, ry + 18);
+  for (let i = 0; i < CFG.racks; i++) {
+    const x = rx + 10 + i * 78, y = ry + 26;
+    g.fillStyle = 'rgba(255,255,255,.05)'; g.fillRect(x, y, 70, 26);
+    if (G.rack[i]) {
+      g.fillStyle = MAT[G.rack[i]].color; g.fillRect(x, y, 70, 26);
+      g.fillStyle = '#0c1014'; g.font = 'bold 13px sans-serif'; g.textAlign = 'center';
+      g.fillText(MAT[G.rack[i]].name + '砖', x + 35, y + 18); g.textAlign = 'left';
+    }
+  }
+
+  // 顶部任务
+  g.fillStyle = 'rgba(0,0,0,.5)';
+  g.fillRect(W / 2 - 190, 14, 380, 34);
+  g.fillStyle = '#e8eef2'; g.font = '14px sans-serif'; g.textAlign = 'center';
+  const task = G.boss.gear > 0 ? ('用金属砖卡住 3 个齿轮（剩 ' + G.boss.gear + '）') : '完成';
+  g.fillText(task, W / 2, 36);
+  g.textAlign = 'left';
+
+  // 左下摇杆
+  if (touch.active) {
+    g.strokeStyle = 'rgba(255,255,255,.25)'; g.lineWidth = 3;
+    g.beginPath(); g.arc(touch.ox, touch.oy, 58, 0, 6.28); g.stroke();
+    g.fillStyle = 'rgba(53,214,232,.5)';
+    g.beginPath(); g.arc(touch.ox + touch.x * 44, touch.oy + touch.y * 44, 26, 0, 6.28); g.fill();
+  } else {
+    g.strokeStyle = 'rgba(255,255,255,.12)'; g.lineWidth = 2;
+    g.beginPath(); g.arc(120, H - 120, 58, 0, 6.28); g.stroke();
+    g.fillStyle = '#3b464f'; g.font = '12px sans-serif'; g.textAlign = 'center';
+    g.fillText('按住拖动', 120, H - 116);
+    g.textAlign = 'left';
+  }
+
+  // 右下吐砖键
+  const bx = W - 130, by = H - 120;
+  const ready = G.rack.length > 0;
+  g.fillStyle = ready ? 'rgba(53,214,232,.22)' : 'rgba(255,255,255,.06)';
+  g.beginPath(); g.arc(bx, by, 66, 0, 6.28); g.fill();
+  g.strokeStyle = ready ? '#35D6E8' : '#3b464f'; g.lineWidth = 3; g.stroke();
+  g.fillStyle = ready ? '#e8eef2' : '#5d6b76';
+  g.font = 'bold 18px sans-serif'; g.textAlign = 'center';
+  g.fillText('吐砖', bx, by + 2);
+  g.font = '11px sans-serif'; g.fillStyle = '#5d6b76';
+  g.fillText('E', bx, by + 24);
+  g.textAlign = 'left';
+
+  // HP
+  g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(W - 246, 14, 230, 20);
+  g.fillStyle = G.player.hp > 35 ? '#7BE04A' : '#FF6A3D';
+  g.fillRect(W - 244, 16, 226 * (G.player.hp / 100), 16);
+  g.fillStyle = '#0c1014'; g.font = 'bold 12px sans-serif';
+  g.fillText('机体 ' + Math.ceil(G.player.hp), W - 236, 29);
+
+  // toast
+  if (G.toast.txt && G.toast.t < 2.6) {
+    const a = Math.min(1, (2.6 - G.toast.t) / .4);
+    g.globalAlpha = a;
+    g.fillStyle = 'rgba(0,0,0,.55)';
+    g.fillRect(W / 2 - 300, H - 96, 600, 34);
+    g.fillStyle = '#e8eef2'; g.font = '14px sans-serif'; g.textAlign = 'center';
+    g.fillText(G.toast.txt, W / 2, H - 74);
+    g.textAlign = 'left'; g.globalAlpha = 1;
+  }
+}
+
+function drawOver() {
+  const g = ctx;
+  g.fillStyle = 'rgba(8,10,12,.86)'; g.fillRect(0, 0, W, H);
+  g.textAlign = 'center';
+  g.fillStyle = G.win ? '#7BE04A' : '#FF6A3D';
+  g.font = 'bold 46px sans-serif';
+  g.fillText(G.win ? '压缩机卡死了' : '机体报废', W / 2, H / 2 - 40);
+  g.fillStyle = '#8e9ba6'; g.font = '16px sans-serif';
+  g.fillText('喂对 ' + G.fed.metal + ' 块金属砖　喂错 ' + G.fed.wrong + ' 次　用时 ' + G.t.toFixed(1) + ' 秒', W / 2, H / 2 + 6);
+  g.fillStyle = '#e8eef2'; g.font = '18px sans-serif';
+  g.fillText('按 空格 / R 重来', W / 2, H / 2 + 56);
+  g.textAlign = 'left';
+}
+
+// ------------------------------------------------------------------ 循环（可被无头脚本同步推帧）
+reset();
+let last = 0;
+function frame(ts) {
+  const now = ts / 1000;
+  let dt = last ? now - last : 1 / 60;
+  last = now;
+  dt = Math.min(dt, 1 / 30);
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// 调试钩子
+window.__V3 = {
+  get G() { return G; },
+  reset,
+  step(n, dt) { for (let i = 0; i < n; i++) update(dt || 1 / 60); draw(); },
+  key(code, down) { keys[code] = down; },
+  spit,
+  feedMat(mat) { // 直接喂，用于截图
+    G.flying.push({ x: G.boss.x - 100, y: G.boss.y, vx: 400, vy: 0, mat, r: MAT[mat].brickR, t: 0 });
+  },
+};
+</script>
+</body>
+</html>

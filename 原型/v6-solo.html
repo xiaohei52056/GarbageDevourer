@@ -1,0 +1,1145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>垃圾吞噬者 V6 · 单人版</title>
+<style>
+  html,body{margin:0;height:100%;background:#070a0c;overflow:hidden;font-family:-apple-system,"Microsoft YaHei",sans-serif}
+  #wrap{position:relative;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center}
+  canvas{background:#101418;touch-action:none}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="cv"></canvas></div>
+<script>
+'use strict';
+/* =====================================================================
+   V5：在 V4（吞-压-吐-喂 + 双人 + 手感）之上补四件事
+   1) 玩家技能组：冲刺 / 磁吸 / 护盾（各自 CD + 效果）
+   2) Boss 有血条、会移动（巡逻→追击→冲撞→砸地→吐小怪）
+   3) 玩家除吐砖外的动作：冲刺撞、护盾反弹、磁吸聚料
+   4) 小怪：废料蟹，追人、接触掉血、可被冲刺/砖/护盾反杀，死了掉料
+   手感参数仍集中在 FEEL。
+   ===================================================================== */
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const VIEW_W = 1334, VIEW_H = 750;
+const WORLD_W = 1800, WORLD_H = 760;
+let scale = 1;
+function fit() {
+  const s = Math.min(window.innerWidth / VIEW_W, window.innerHeight / VIEW_H);
+  scale = s;
+  cv.width = VIEW_W; cv.height = VIEW_H;
+  cv.style.width = (VIEW_W * s) + 'px'; cv.style.height = (VIEW_H * s) + 'px';
+}
+addEventListener('resize', fit); fit();
+
+const TOUCH = ('ontouchstart' in window) || (navigator.maxTouchPoints || 0) > 0;
+
+const MAT = {
+  metal:   { name: '金属', color: '#8FA6B8', r: 26 },
+  plastic: { name: '塑料', color: '#F08A3C', r: 24 },
+  paper:   { name: '纸',   color: '#E8D9B5', r: 22 },
+  glass:   { name: '玻璃', color: '#7FD8C4', r: 23 },
+};
+const KEYS = ['metal', 'plastic', 'paper', 'glass'];
+
+const CFG = {
+  swallowR: 70, pressNeed: 3, pressTime: 0.6, pressSlow: 0.45,
+  rack: 4, spitSpeed: 660, gravity: 260, spitCD: 0.22,
+  plate: { x: 620, y: 540, w: 150, h: 70 },
+  barrier: { x: 880, w: 34 },
+  boss: {
+    x: 1420, y: 400, r: 96, hp: 760, mouthR: 64,
+    open: 1.6, close: 2.6,
+    speed: 118, chargeSpeed: 620, aggro: 620,
+    slam: { radius: 150, dmg: 20, telegraph: 0.9, cd: 4.2 },
+    charge: { dmg: 22, telegraph: 0.75, cd: 5.4, dist: 620 },
+    spawnEvery: 7.5, spawnCount: 2,
+  },
+  minion: { hp: 30, speed: 96, dmg: 8, r: 20 },
+  relayR: 62,
+};
+
+// 技能表（CD 秒、效果数值）
+const SKILLS = {
+  dash:  { key: 'dash',  name: '冲刺', cd: 3.2, dur: 0.18, speed: 980, dmg: 18, invuln: 0.22, color: '#35D6E8' },
+  magnet:{ key: 'magnet',name: '磁吸', cd: 7.0, dur: 2.0, radius: 268, color: '#8AF0FF' },
+  guard: { key: 'guard', name: '护盾', cd: 6.0, dur: 1.2, reduce: 0.3, color: '#7BE04A' },
+};
+
+const FEEL = {
+  hitstop: { press: .045, feed: .11, gear: .16, wrong: .08, land: .02, kill: .1 },
+  slowmo: { scale: .34, time: .22 },
+  shake: { feed: 12, gear: 20, wrong: 10, land: 3, kill: 8, hurt: 9, decay: 26 },
+  punch: { feed: 14, gear: 22, wrong: 10, hurt: 12, decay: 9 },
+  squash: { swallow: [.86, 1.14], press: [1.16, .84], recover: 9 },
+  camK: 7.0, camLookAhead: .16, camBossWeight: .45, buffer: .12,
+};
+
+let G, hitstop = 0, slowmoT = 0, flash = 0, flashColor = '255,255,255';
+
+function mkPlayer(idx, x, color, controls) {
+  return {
+    idx, x, y: 665, vx: 0, vy: 0, r: 24, facing: 0, color, controls,
+    belly: { metal: 0, plastic: 0, paper: 0, glass: 0 },
+    rack: [], press: { mat: null, t: 0 },
+    hp: 100, maxHp: 100, sq: { x: 1, y: 1 }, buffer: 0, cd: 0,
+    invuln: 0, dashT: 0, magnetT: 0, guardT: 0,
+    sk: { dash: 0, magnet: 0, guard: 0 },
+  };
+}
+
+function reset() {
+  G = {
+    t: 0, over: false, win: false,
+    players: [mkPlayer(0, 700, '#35D6E8', 'p1')],
+    items: [], bricks: [], flying: [], minions: [], fx: [], texts: [],
+    plate: { on: false },
+    gate: { hp: 3, flash: 0 },
+    boss: {
+      x: CFG.boss.x, y: CFG.boss.y, r: CFG.boss.r, hp: CFG.boss.hp, maxHp: CFG.boss.hp,
+      mode: 'patrol', modeT: 0, open: false, mouthT: 1.6, anim: 0,
+      hurt: 0, phase: 1, stun: 0, spawnT: CFG.boss.spawnEvery,
+      tx: CFG.boss.x, ty: CFG.boss.y, chargeDir: 0, tele: null,
+      minionWave: 0,
+    },
+    cam: { x: 760, y: 400, px: 0, py: 0 }, shake: 0,
+    toast: { txt: '', t: 9 }, stats: { feed: 0, wrong: 0, relay: 0, kills: 0 },
+  };
+  const spots = [];
+  for (let i = 0; i < 34; i++) {
+    const x = 120 + Math.random() * 760;
+    const y = 140 + Math.random() * 640;
+    spots.push([x, y]);
+  }
+  spots.forEach((p, i) => G.items.push({ x: p[0], y: p[1], mat: KEYS[i % 4], r: 14, rot: Math.random() * 6.28 }));
+  msg('WASD 移动　空格 吐砖　Shift 冲刺　Q 磁吸　E 护盾　R 重开');
+}
+
+function msg(t) { G.toast = { txt: t, t: 0 }; }
+function pop(x, y, txt, c, size) { G.texts.push({ x, y, txt, c, t: 0, life: .85, size: size || 16 }); }
+function burst(x, y, c, n, spd, life) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * 6.283, s = spd * (.3 + Math.random() * .7);
+    G.fx.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, g: 300, life: life || .38, max: life || .38, r: 2 + Math.random() * 3, c });
+  }
+}
+function dust(x, y, c) {
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + (Math.random() - .5) * 2.2, s = 40 + Math.random() * 90;
+    G.fx.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, g: 140, life: .5, max: .5, r: 3 + Math.random() * 5, c });
+  }
+}
+const shake = (v) => { G.shake = Math.max(G.shake, v); };
+const punch = (dx, dy, v) => { G.cam.px += dx * v; G.cam.py += dy * v; };
+const flashScreen = (c) => { flash = .8; flashColor = c; };
+
+// ------------------------------------------------------------------ 输入
+const keys = {};
+const CONTROL = {
+  p1: { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', spit: 'Space', dash: 'ShiftLeft', magnet: 'KeyQ', guard: 'KeyE' },
+};
+addEventListener('keydown', (e) => {
+  if (!keys[e.code]) {
+    if (e.code === 'KeyR') { reset(); return; }
+    if (G.over && (e.code === 'Space')) { reset(); return; }
+    const pl = G.players[0], c = CONTROL.p1;
+    if (e.code === c.spit) pl.buffer = FEEL.buffer;
+    if (e.code === c.dash) useSkill(pl, 'dash');
+    if (e.code === c.magnet) useSkill(pl, 'magnet');
+    if (e.code === c.guard) useSkill(pl, 'guard');
+  }
+  keys[e.code] = true;
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].indexOf(e.code) >= 0) e.preventDefault();
+});
+addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+const touch = { id: -1, ox: 0, oy: 0, x: 0, y: 0, on: false };
+function toLocal(ev) { const r = cv.getBoundingClientRect(); return { x: (ev.clientX - r.left) / scale, y: (ev.clientY - r.top) / scale }; }
+cv.addEventListener('pointerdown', (ev) => {
+  const p = toLocal(ev);
+  if (G.over) { reset(); return; }
+  if (!TOUCH) return;
+  const pl = G.players[0];
+  if (Math.hypot(p.x - (VIEW_W - 118), p.y - (VIEW_H - 104)) < 68) { pl.buffer = FEEL.buffer; return; }
+  const map = [['dash', VIEW_W - 500], ['magnet', VIEW_W - 400], ['guard', VIEW_W - 300]];
+  for (const [k, bx] of map) {
+    if (Math.hypot(p.x - bx, p.y - (VIEW_H - 100)) < 46) { useSkill(pl, k); return; }
+  }
+  touch.id = ev.pointerId; touch.ox = p.x; touch.oy = p.y; touch.on = true;
+});
+cv.addEventListener('pointermove', (ev) => {
+  if (!touch.on || ev.pointerId !== touch.id) return;
+  const p = toLocal(ev);
+  let dx = p.x - touch.ox, dy = p.y - touch.oy;
+  const len = Math.hypot(dx, dy), max = 56;
+  if (len > max) { dx = dx / len * max; dy = dy / len * max; }
+  touch.x = dx / max; touch.y = dy / max;
+});
+cv.addEventListener('pointerup', (ev) => { if (ev.pointerId === touch.id) { touch.on = false; touch.x = touch.y = 0; touch.id = -1; } });
+
+// ------------------------------------------------------------------ 技能
+function useSkill(pl, key) {
+  const s = SKILLS[key];
+  if (pl.sk[key] > 0 || G.over) return false;
+  if (key === 'dash') {
+    pl.dashT = s.dur; pl.invuln = s.invuln; pl.sk.dash = s.cd; pl.dashHit = false;
+    pl.sq = { x: 1.25, y: .8 };
+    pl.vx = Math.cos(pl.facing) * s.speed;
+    pl.vy = Math.sin(pl.facing) * s.speed;
+    shake(5);
+    burst(pl.x, pl.y, s.color, 12, 220, .3);
+  } else if (key === 'magnet') {
+    pl.magnetT = s.dur; pl.sk.magnet = s.cd;
+    burst(pl.x, pl.y, s.color, 16, 260, .45);
+  } else {
+    pl.guardT = s.dur; pl.sk.guard = s.cd;
+    shake(3);
+    burst(pl.x, pl.y, s.color, 10, 180, .3);
+  }
+  return true;
+}
+
+function spit(pl) {
+  if (!pl.rack.length || pl.cd > 0) return false;
+  const mat = pl.rack.pop();
+  pl.cd = CFG.spitCD;
+  pl.sq = { x: 1.2, y: .82 };
+  const a = pl.facing;
+  G.flying.push({
+    x: pl.x + Math.cos(a) * 36, y: pl.y + Math.sin(a) * 36,
+    vx: Math.cos(a) * CFG.spitSpeed, vy: Math.sin(a) * CFG.spitSpeed,
+    mat, r: MAT[mat].r, t: 0, owner: pl, trail: [],
+  });
+  burst(pl.x + Math.cos(a) * 34, pl.y + Math.sin(a) * 34, MAT[mat].color, 7, 150, .3);
+  return true;
+}
+
+function pressTick(pl, dt) {
+  if (pl.press.mat) {
+    pl.press.t += dt;
+    if (pl.press.t >= CFG.pressTime) {
+      const mat = pl.press.mat;
+      pl.press.mat = null; pl.press.t = 0;
+      if (pl.rack.length < CFG.rack) {
+        pl.rack.push(mat);
+        pl.sq = { x: FEEL.squash.press[0], y: FEEL.squash.press[1] };
+        pop(pl.x, pl.y - 48, '压实 ' + MAT[mat].name + '砖', MAT[mat].color);
+        burst(pl.x, pl.y, MAT[mat].color, 12, 200, .35);
+        hitstop = Math.max(hitstop, FEEL.hitstop.press);
+      } else { msg('砖架满了 —— 先吐出去'); pl.belly[mat] += CFG.pressNeed; }
+    }
+    return;
+  }
+  for (const k of KEYS) {
+    if (pl.belly[k] >= CFG.pressNeed) { pl.belly[k] -= CFG.pressNeed; pl.press.mat = k; pl.press.t = 0; break; }
+  }
+}
+
+// ------------------------------------------------------------------ 伤害
+function hurtPlayer(pl, dmg, fromX, fromY) {
+  if (pl.invuln > 0 || G.over) return;
+  let real = dmg;
+  if (pl.guardT > 0) real = Math.round(dmg * SKILLS.guard.reduce);
+  pl.hp -= real;
+  pl.invuln = .6;
+  flashScreen('255,106,61');
+  shake(FEEL.shake.hurt);
+  punch(fromX !== undefined ? Math.sign(pl.x - fromX) : 0, fromY !== undefined ? Math.sign(pl.y - fromY) : -0.3, FEEL.punch.hurt);
+  pop(pl.x, pl.y - 46, '-' + real, '#FF6A3D', 18);
+  burst(pl.x, pl.y, '#FF6A3D', 10, 200, .3);
+  if (pl.hp <= 0) {
+    pl.hp = 0;
+    if (G.players.every((p) => p.hp <= 0)) { G.over = true; G.win = false; }
+  }
+}
+
+function damageBoss(dmg, x, y, label, big) {
+  const b = G.boss;
+  if (b.hp <= 0) return;
+  b.hp = Math.max(0, b.hp - dmg);
+  b.hurt = .25;
+  pop(x, y, '-' + Math.round(dmg) + (label ? ' ' + label : ''), '#FFC53D', big ? 26 : 18);
+  burst(x, y, '#FFC53D', big ? 24 : 12, big ? 300 : 200, .4);
+  if (big) { hitstop = Math.max(hitstop, FEEL.hitstop.gear); slowmoT = FEEL.slowmo.time; shake(FEEL.shake.gear); punch(-1, (Math.random() - .5) * .4, FEEL.punch.gear); }
+  const p = b.hp / b.maxHp;
+  const wantPhase = p > .66 ? 1 : p > .33 ? 2 : 3;
+  if (wantPhase > b.phase) {
+    b.phase = wantPhase;
+    b.stun = 1.6;
+    b.mode = 'stun'; b.modeT = 1.6; b.tele = null;
+    flashScreen('255,197,61');
+    shake(FEEL.shake.gear);
+    hitstop = Math.max(hitstop, .12);
+    msg('阶段 ' + b.phase + '：外壳崩裂，它开始吐小怪了');
+    for (let i = 0; i < 3; i++) spawnMinion();
+  }
+  if (b.hp <= 0) {
+    G.over = true; G.win = true;
+    hitstop = .2; slowmoT = .35;
+    shake(26);
+    msg('压缩机报废 —— 清场！');
+  }
+}
+
+function spawnMinion() {
+  const b = G.boss;
+  const a = Math.random() * 6.283;
+  const x = b.x + Math.cos(a) * (b.r + 40), y = b.y + Math.sin(a) * (b.r + 40);
+  G.minions.push({ x, y, hp: CFG.minion.hp, maxHp: CFG.minion.hp, vx: 0, vy: 0, r: CFG.minion.r, face: 0, hurt: 0, born: G.t });
+  burst(x, y, '#FF6A3D', 10, 180, .35);
+}
+
+function killMinion(m, i, killer) {
+  G.minions.splice(i, 1);
+  G.stats.kills++;
+  burst(m.x, m.y, '#FF6A3D', 16, 240, .4);
+  pop(m.x, m.y - 24, '+击杀', '#FFC53D', 15);
+  hitstop = Math.max(hitstop, FEEL.hitstop.kill);
+  shake(FEEL.shake.kill);
+  // 掉料
+  if (G.items.length < 60) {
+    const mat = KEYS[(Math.random() * 4) | 0];
+    G.items.push({ x: m.x, y: m.y, mat, r: 14, rot: Math.random() * 6.28 });
+  }
+  if (killer) killer.sq = { x: 1.18, y: .86 };
+}
+
+// ------------------------------------------------------------------ 更新
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+
+function update(dt) {
+  if (G.over) { updateFx(dt); return; }
+  G.t += dt;
+  const b = G.boss;
+
+  // Boss 嘴
+  b.mouthT -= dt;
+  if (b.mouthT <= 0) { b.open = !b.open; b.mouthT = b.open ? CFG.boss.open : CFG.boss.close; }
+  b.anim = lerp(b.anim, b.open ? 1 : 0, Math.min(1, dt * 9));
+  b.hurt = Math.max(0, b.hurt - dt);
+  b.stun = Math.max(0, b.stun - dt);
+
+  updateBossAI(dt);
+
+  // 玩家
+  for (const pl of G.players) {
+    pressTick(pl, dt);
+    pl.cd = Math.max(0, pl.cd - dt);
+    pl.invuln = Math.max(0, pl.invuln - dt);
+    pl.dashT = Math.max(0, pl.dashT - dt);
+    pl.magnetT = Math.max(0, pl.magnetT - dt);
+    pl.guardT = Math.max(0, pl.guardT - dt);
+    for (const k in pl.sk) pl.sk[k] = Math.max(0, pl.sk[k] - dt);
+
+    let ax = 0, ay = 0;
+    const c = CONTROL[pl.controls];
+    if (pl.controls === 'p1' && touch.on) { ax = touch.x; ay = touch.y; }
+    else {
+      if (keys[c.left]) ax -= 1;
+      if (keys[c.right]) ax += 1;
+      if (keys[c.up]) ay -= 1;
+      if (keys[c.down]) ay += 1;
+    }
+    const len = Math.hypot(ax, ay);
+    if (len > 1) { ax /= len; ay /= len; }
+
+    if (pl.dashT <= 0) {
+      const spd = 258 * (pl.press.mat ? CFG.pressSlow : 1) * (pl.guardT > 0 ? .55 : 1);
+      const k = Math.min(1, dt * 13);
+      pl.vx = lerp(pl.vx, ax * spd, k);
+      pl.vy = lerp(pl.vy, ay * spd, k);
+      if (len > .1) {
+        const target = Math.atan2(ay, ax);
+        const diff = ((target - pl.facing + Math.PI * 3) % 6.283) - Math.PI;
+        pl.facing += diff * Math.min(1, dt * 18);
+      }
+    }
+    pl.x = clamp(pl.x + pl.vx * dt, 40, WORLD_W - 40);
+    pl.y = clamp(pl.y + pl.vy * dt, 110, WORLD_H - 40);
+    pl.sq.x = lerp(pl.sq.x, 1, Math.min(1, dt * FEEL.squash.recover));
+    pl.sq.y = lerp(pl.sq.y, 1, Math.min(1, dt * FEEL.squash.recover));
+
+    if (pl.buffer > 0) { pl.buffer -= dt; if (spit(pl)) pl.buffer = 0; }
+
+    // 闸门 / 砖
+    if (gateClosed()) {
+      const bar = CFG.barrier;
+      if (pl.x + pl.r > bar.x && pl.x - pl.r < bar.x + bar.w) pl.x = pl.x < bar.x ? bar.x - pl.r : bar.x + bar.w + pl.r;
+    }
+    for (const br of G.bricks) {
+      const d = Math.hypot(pl.x - br.x, pl.y - br.y), minD = br.r + pl.r;
+      if (d < minD) {
+        const ux = (pl.x - br.x) / (d || 1), uy = (pl.y - br.y) / (d || 1);
+        pl.x = br.x + ux * minD; pl.y = br.y + uy * minD;
+      }
+    }
+
+    // 吞噬（磁吸加成）
+    const sr = CFG.swallowR * (pl.magnetT > 0 ? 1.35 : 1);
+    for (let i = G.items.length - 1; i >= 0; i--) {
+      const it = G.items[i];
+      const d = Math.hypot(it.x - pl.x, it.y - pl.y);
+      if (pl.magnetT > 0 && d < SKILLS.magnet.radius) {
+        const pull = 1 - d / SKILLS.magnet.radius;
+        it.x += (pl.x - it.x) * Math.min(1, dt * 6 * pull);
+        it.y += (pl.y - it.y) * Math.min(1, dt * 6 * pull);
+      }
+      if (d < sr) {
+        pl.belly[it.mat]++;
+        pl.sq = { x: FEEL.squash.swallow[0], y: FEEL.squash.swallow[1] };
+        burst(it.x, it.y, MAT[it.mat].color, 5, 130, .3);
+        pop(it.x, it.y - 14, '+1', MAT[it.mat].color, 13);
+        G.items.splice(i, 1);
+      }
+    }
+  }
+
+  // 玩家互推（双人版用，单人直接跳过）
+  if (G.players.length > 1) {
+    const [a1, a2] = G.players;
+    const dd = Math.hypot(a1.x - a2.x, a1.y - a2.y);
+    if (dd < a1.r + a2.r) {
+      const ux = (a1.x - a2.x) / (dd || 1), uy = (a1.y - a2.y) / (dd || 1);
+      const push = (a1.r + a2.r - dd) / 2;
+      a1.x += ux * push; a1.y += uy * push; a2.x -= ux * push; a2.y -= uy * push;
+    }
+  }
+
+  // 飞行砖
+  for (let i = G.flying.length - 1; i >= 0; i--) {
+    const f = G.flying[i];
+    f.t += dt;
+    f.vy += CFG.gravity * dt;
+    f.x += f.vx * dt; f.y += f.vy * dt;
+    f.trail.push({ x: f.x, y: f.y });
+    if (f.trail.length > 8) f.trail.shift();
+
+    // 接力
+    let caught = false;
+    for (const pl of G.players) {
+      if (pl === f.owner) continue;
+      if (Math.hypot(f.x - pl.x, f.y - pl.y) < CFG.relayR && pl.rack.length < CFG.rack) {
+        pl.rack.push(f.mat); pl.sq = { x: 1.14, y: .9 };
+        G.stats.relay++;
+        burst(f.x, f.y, MAT[f.mat].color, 10, 180, .3);
+        pop(pl.x, pl.y - 46, '接力 +1', MAT[f.mat].color, 15);
+        shake(4);
+        G.flying.splice(i, 1); caught = true; break;
+      }
+    }
+    if (caught) continue;
+
+    // 砸小怪
+    let hitMinion = false;
+    for (let j = G.minions.length - 1; j >= 0; j--) {
+      const m = G.minions[j];
+      if (Math.hypot(f.x - m.x, f.y - m.y) < m.r + f.r) {
+        m.hp -= 30; m.hurt = .2;
+        burst(f.x, f.y, '#FFC53D', 10, 200, .3);
+        if (m.hp <= 0) killMinion(m, j, f.owner);
+        G.flying.splice(i, 1); land({ x: f.x, y: f.y, mat: f.mat, r: f.r }, 0, true);
+        hitMinion = true; break;
+      }
+    }
+    if (hitMinion) continue;
+
+    // 打 Boss：先进料口（左半边扇形），否则算砸在身上
+    const distB = Math.hypot(f.x - b.x, f.y - b.y);
+    if (distB < b.r + f.r) {
+      const ang = Math.atan2(f.y - b.y, f.x - b.x);
+      const facingMouth = Math.cos(ang - Math.PI) > 0.42;
+      if (b.open && facingMouth) { feedBoss(f, i); continue; }
+      damageBoss(28, f.x, f.y, '', false);
+      shake(6);
+      G.flying.splice(i, 1);
+      land({ x: f.x - f.vx * .02, y: f.y, mat: f.mat, r: f.r }, 0, true);
+      continue;
+    }
+
+    if (gateClosed() && f.x + f.r > CFG.barrier.x && f.x - f.r < CFG.barrier.x + CFG.barrier.w) {
+      // 贴住闸门后自然滑落，不要悬在半空
+      f.x = CFG.barrier.x - f.r; f.vx = 0; f.vy = Math.max(f.vy, 60);
+      continue;
+    }
+    if (f.y > WORLD_H - 26) { f.y = WORLD_H - 26; land(f, i); continue; }
+    if (f.x < 24 || f.x > WORLD_W - 24 || f.y < 40 || f.t > 3) { land(f, i); continue; }
+  }
+
+  // 小怪
+  for (let i = G.minions.length - 1; i >= 0; i--) {
+    const m = G.minions[i];
+    m.hurt = Math.max(0, m.hurt - dt);
+    let best = null, bd = 1e9;
+    for (const pl of G.players) {
+      if (pl.hp <= 0) continue;
+      const d = Math.hypot(pl.x - m.x, pl.y - m.y);
+      if (d < bd) { bd = d; best = pl; }
+    }
+    if (best) {
+      const ux = (best.x - m.x) / (bd || 1), uy = (best.y - m.y) / (bd || 1);
+      const spd = CFG.minion.speed * (m.hurt > 0 ? .4 : 1);
+      m.x += ux * spd * dt; m.y += uy * spd * dt;
+      m.face = Math.atan2(uy, ux);
+      if (bd < m.r + best.r) {
+        // 护盾反弹
+        if (best.guardT > 0) {
+          m.hp -= 20;
+          burst(m.x, m.y, SKILLS.guard.color, 12, 220, .3);
+          const ux2 = (m.x - best.x) / (bd || 1), uy2 = (m.y - best.y) / (bd || 1);
+          m.x += ux2 * 60; m.y += uy2 * 60;
+          if (m.hp <= 0) { killMinion(m, i, best); continue; }
+        } else {
+          hurtPlayer(best, CFG.minion.dmg, m.x, m.y);
+        }
+      }
+    }
+    // 冲刺撞死
+    for (const pl of G.players) {
+      if (pl.dashT > 0 && Math.hypot(pl.x - m.x, pl.y - m.y) < pl.r + m.r + 8) {
+        m.hp -= 40; m.hurt = .25;
+        burst(m.x, m.y, pl.color, 12, 240, .3);
+        if (m.hp <= 0) { killMinion(m, i, pl); break; }
+      }
+    }
+  }
+
+  // 压板
+  const plz = CFG.plate;
+  let on = false;
+  for (const p of G.players) if (p.x > plz.x && p.x < plz.x + plz.w && p.y > plz.y && p.y < plz.y + plz.h) on = true;
+  for (const br of G.bricks) if (br.x > plz.x && br.x < plz.x + plz.w && br.y > plz.y && br.y < plz.y + plz.h) on = true;
+  if (on && !G.plate.on) { msg('闸门开了 —— 砖压着就是常开'); shake(3); }
+  G.plate.on = on;
+
+  updateFx(dt);
+  updateCam(dt);
+}
+
+// ------------------------------------------------------------------ 闸门
+function gateClosed() { return !G.plate.on && G.gate.hp > 0; }
+
+function hitGate() {
+  if (!gateClosed()) return;
+  G.gate.hp -= 1; G.gate.flash = .3;
+  shake(16); hitstop = Math.max(hitstop, .08);
+  burst(CFG.barrier.x + CFG.barrier.w / 2, G.boss.y, '#FF6A3D', 22, 260, .5);
+  if (G.gate.hp <= 0) { msg('闸门被撞塌了 —— 它冲过来了'); shake(24); slowmoT = .25; }
+  else msg('闸门被撞裂（剩 ' + G.gate.hp + ' 层）');
+}
+
+// Boss 不能穿墙：世界边界 + 闸门（从哪边来就推回哪边）
+function bossCollide() {
+  const b = G.boss, bar = CFG.barrier;
+  b.x = clamp(b.x, b.r + 16, WORLD_W - b.r - 16);
+  b.y = clamp(b.y, b.r + 16, WORLD_H - b.r - 16);
+  if (!gateClosed()) return;
+  if (b.x + b.r > bar.x && b.x - b.r < bar.x + bar.w) {
+    const penL = (b.x + b.r) - bar.x;
+    const penR = (bar.x + bar.w) - (b.x - b.r);
+    b.x = penL < penR ? bar.x - b.r : bar.x + bar.w + b.r;
+    if (b.mode === 'charge') {
+      hitGate();
+      b.mode = 'stun'; b.stun = 1.1; b.modeT = 1.1;
+      shake(18); punch(-1, 0, 16);
+    }
+  }
+}
+// ------------------------------------------------------------------ Boss AI
+function updateBossAI(dt) {
+  const b = G.boss;
+  const alive = G.players.filter((p) => p.hp > 0);
+  const target = nearest(b, alive) || G.players[0];
+  const dist = Math.hypot(target.x - b.x, target.y - b.y);
+
+  // 砸地预警
+  if (b.tele) {
+    b.tele.t -= dt;
+    if (b.tele.t <= 0) {
+      const t = b.tele; b.tele = null;
+      burst(t.x, t.y, '#FF6A3D', 30, 320, .5);
+      shake(16); hitstop = Math.max(hitstop, .06);
+      for (const p of G.players) {
+        if (Math.hypot(p.x - t.x, p.y - t.y) < t.r) hurtPlayer(p, CFG.boss.slam.dmg, b.x, b.y);
+      }
+      // 震碎砖
+      for (let i = G.bricks.length - 1; i >= 0; i--) {
+        if (Math.hypot(G.bricks[i].x - t.x, G.bricks[i].y - t.y) < t.r) {
+          burst(G.bricks[i].x, G.bricks[i].y, MAT[G.bricks[i].mat].color, 8, 200, .35);
+          G.bricks.splice(i, 1);
+        }
+      }
+      b.mode = 'recover'; b.modeT = .7;
+    }
+    return;
+  }
+
+  if (b.stun > 0) { b.mode = 'stun'; return; }
+
+  b.modeT -= dt;
+
+  if (b.mode === 'patrol') {
+    const dx = b.tx - b.x, dy = b.ty - b.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 24) {
+      b.tx = clamp(b.x + (Math.random() - .5) * 380, 1240, WORLD_W - 200);
+      b.ty = clamp(b.y + (Math.random() - .5) * 340, 200, WORLD_H - 200);
+    } else {
+      b.x += dx / d * CFG.boss.speed * dt;
+      b.y += dy / d * CFG.boss.speed * dt;
+    }
+    if (dist < CFG.boss.aggro && b.modeT <= 0) { b.mode = 'chase'; b.modeT = 2.2; }
+  } else if (b.mode === 'chase') {
+    const ux = (target.x - b.x) / (dist || 1), uy = (target.y - b.y) / (dist || 1);
+    b.x += ux * CFG.boss.speed * 1.35 * dt;
+    b.y += uy * CFG.boss.speed * 1.35 * dt;
+    if (dist < 230 || b.modeT <= 0) {
+      if (Math.random() < .5) {
+        b.mode = 'windupSlam'; b.modeT = CFG.boss.slam.telegraph;
+        b.tele = { x: target.x, y: target.y, r: CFG.boss.slam.radius, t: CFG.boss.slam.telegraph };
+      } else {
+        b.mode = 'windupCharge'; b.modeT = CFG.boss.charge.telegraph;
+        b.chargeDir = Math.atan2(target.y - b.y, target.x - b.x);
+      }
+    }
+  } else if (b.mode === 'windupCharge') {
+    if (b.modeT <= 0) { b.mode = 'charge'; b.modeT = .55; shake(8); }
+  } else if (b.mode === 'charge') {
+    b.x += Math.cos(b.chargeDir) * CFG.boss.chargeSpeed * dt;
+    b.y += Math.sin(b.chargeDir) * CFG.boss.chargeSpeed * dt;
+    b.x = clamp(b.x, b.r + 20, WORLD_W - b.r - 20);
+    b.y = clamp(b.y, b.r + 20, WORLD_H - b.r - 20);
+    for (const p of G.players) {
+      if (p.hp > 0 && Math.hypot(p.x - b.x, p.y - b.y) < b.r + p.r) hurtPlayer(p, CFG.boss.charge.dmg, b.x, b.y);
+    }
+    if (b.modeT <= 0 || b.x <= b.r + 21 || b.x >= WORLD_W - b.r - 21) {
+      b.mode = 'recover'; b.modeT = .8; shake(10);
+    }
+  } else if (b.mode === 'recover') {
+    if (b.modeT <= 0) { b.mode = 'patrol'; b.modeT = 1.6; }
+  } else if (b.mode === 'stun') {
+    if (b.stun <= 0) { b.mode = 'chase'; b.modeT = 2; }
+  }
+
+  bossCollide();
+
+  // 吐小怪
+  b.spawnT -= dt;
+  if (b.spawnT <= 0 && G.minions.length < 4) {
+    b.spawnT = CFG.boss.spawnEvery;
+    for (let i = 0; i < CFG.boss.spawnCount; i++) spawnMinion();
+    pop(b.x, b.y - b.r - 30, '吐小怪！', '#FF6A3D', 16);
+  }
+}
+
+function nearest(from, list) {
+  let best = null, bd = 1e9;
+  for (const p of list) {
+    const d = Math.hypot(p.x - from.x, p.y - from.y);
+    if (d < bd) { bd = d; best = p; }
+  }
+  return best;
+}
+
+function updateFx(dt) {
+  for (let i = G.fx.length - 1; i >= 0; i--) {
+    const f = G.fx[i];
+    f.vy += (f.g || 0) * dt;
+    f.x += f.vx * dt; f.y += f.vy * dt;
+    f.vx *= .96; f.vy *= .96; f.life -= dt;
+    if (f.life <= 0) G.fx.splice(i, 1);
+  }
+  for (let i = G.texts.length - 1; i >= 0; i--) {
+    const t = G.texts[i]; t.t += dt; t.y -= 34 * dt;
+    if (t.t > t.life) G.texts.splice(i, 1);
+  }
+  if (G.toast) G.toast.t += dt;
+  G.shake = Math.max(0, G.shake - dt * FEEL.shake.decay);
+  G.cam.px *= Math.pow(.02, dt * FEEL.punch.decay);
+  G.cam.py *= Math.pow(.02, dt * FEEL.punch.decay);
+  flash = Math.max(0, flash - dt * 4);
+}
+
+function updateCam(dt) {
+  const [p1, p2] = G.players;
+  let tx, ty;
+  const alive = G.players.filter((p) => p.hp > 0);
+  if (alive.length === 2) {
+    tx = (p1.x + p2.x) / 2 + (p1.vx + p2.vx) * FEEL.camLookAhead;
+    ty = (p1.y + p2.y) / 2 + (p1.vy + p2.vy) * FEEL.camLookAhead - 20;
+  } else {
+    const a = alive[0] || p1;
+    tx = a.x; ty = a.y - 20;
+  }
+  const b = G.boss;
+  if (Math.hypot(b.x - (tx), b.y - ty) < 1200) {
+    tx = lerp(tx, b.x, FEEL.camBossWeight);
+    ty = lerp(ty, b.y, FEEL.camBossWeight * .7);
+  }
+  const hw = VIEW_W / 2, hh = VIEW_H / 2;
+  tx = clamp(tx, hw, WORLD_W - hw);
+  ty = clamp(ty, hh, WORLD_H - hh);
+  const k = Math.min(1, dt * FEEL.camK);
+  G.cam.x = lerp(G.cam.x, tx, k);
+  G.cam.y = lerp(G.cam.y, ty, k);
+}
+
+function land(f, i, silent) {
+  G.bricks.push({ x: f.x, y: f.y, mat: f.mat, r: f.r, born: G.t });
+  // 兜底：地面砖不该无限增长，超过 48 块清掉最早的
+  if (G.bricks.length > 48) G.bricks.shift();
+  if (!silent) {
+    dust(f.x, f.y + 6, MAT[f.mat].color);
+    shake(FEEL.shake.land);
+    hitstop = Math.max(hitstop, FEEL.hitstop.land);
+  }
+  // 关键：i=0 也必须移除，否则砖会每帧重复落地（之前"一吐砖卡死"的根因）
+  if (typeof i === 'number' && i >= 0 && G.flying[i] === f) G.flying.splice(i, 1);
+}
+
+function feedBoss(f, i) {
+  G.flying.splice(i, 1);
+  if (f.mat === 'metal') {
+    G.stats.feed++;
+    damageBoss(150, f.x, f.y - 60, '卡齿轮', true);
+    G.boss.stun = 1.4; G.boss.mode = 'stun'; G.boss.tele = null;
+    msg('金属砖卡进齿轮 —— 它僵直了');
+  } else {
+    G.stats.wrong++;
+    G.boss.hp = Math.min(G.boss.maxHp, G.boss.hp + 40);
+    G.boss.stun = 0;
+    shake(FEEL.shake.wrong);
+    hitstop = Math.max(hitstop, FEEL.hitstop.wrong);
+    punch(-1, 0, -FEEL.punch.wrong * .6);
+    burst(f.x, f.y, MAT[f.mat].color, 22, 260, .45);
+    pop(f.x, f.y - 60, '喂错 +40 血', '#FF6A3D', 20);
+    for (const p of G.players) {
+      if (Math.hypot(p.x - G.boss.x, p.y - G.boss.y) < 320) hurtPlayer(p, 10, G.boss.x, G.boss.y);
+    }
+    msg('材质不对：它把料吐了回来，还回了点血');
+  }
+}
+
+// ------------------------------------------------------------------ 绘制
+function draw() {
+  const g = ctx;
+  g.save();
+  g.clearRect(0, 0, VIEW_W, VIEW_H);
+  g.fillStyle = '#0d1114'; g.fillRect(0, 0, VIEW_W, VIEW_H);
+
+  const sx = (Math.random() - .5) * G.shake, sy = (Math.random() - .5) * G.shake;
+  g.translate(-G.cam.x + VIEW_W / 2 + G.cam.px + sx, -G.cam.y + VIEW_H / 2 + G.cam.py + sy);
+
+  // 地面
+  g.fillStyle = '#171c21'; g.fillRect(0, 0, WORLD_W, WORLD_H);
+  g.fillStyle = '#1b2127'; g.fillRect(0, 0, CFG.barrier.x, WORLD_H);
+  g.fillStyle = '#1f262d'; g.fillRect(CFG.barrier.x + CFG.barrier.w, 0, WORLD_W, WORLD_H);
+  g.strokeStyle = '#232b33'; g.lineWidth = 1;
+  for (let x = 0; x < WORLD_W; x += 80) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, WORLD_H); g.stroke(); }
+
+  // 压板
+  const pl = CFG.plate;
+  g.strokeStyle = G.plate.on ? '#7BE04A' : '#3d4a54'; g.lineWidth = 4;
+  g.strokeRect(pl.x, pl.y, pl.w, pl.h);
+  g.fillStyle = G.plate.on ? 'rgba(123,224,74,.14)' : 'rgba(255,255,255,.02)';
+  g.fillRect(pl.x, pl.y, pl.w, pl.h);
+
+  // 闸门
+  if (gateClosed()) {
+    g.fillStyle = '#4a5560'; g.fillRect(CFG.barrier.x, 0, CFG.barrier.w, WORLD_H);
+    g.fillStyle = '#FF6A3D';
+    for (let y = 18; y < WORLD_H; y += 46) g.fillRect(CFG.barrier.x + 4, y, CFG.barrier.w - 8, 16);
+  }
+
+  // 料
+  for (const it of G.items) {
+    const c = MAT[it.mat].color;
+    g.save(); g.translate(it.x, it.y); g.rotate(it.rot);
+    g.fillStyle = c;
+    if (it.mat === 'metal') g.fillRect(-12, -8, 24, 16);
+    else if (it.mat === 'plastic') { g.beginPath(); g.arc(0, 0, 12, 0, 6.28); g.fill(); }
+    else if (it.mat === 'paper') g.fillRect(-13, -9, 26, 18);
+    else { g.beginPath(); g.moveTo(0, -13); g.lineTo(11, 8); g.lineTo(-11, 8); g.closePath(); g.fill(); }
+    g.restore();
+  }
+
+  // 砖
+  for (const br of G.bricks) {
+    const s = br.r;
+    g.fillStyle = 'rgba(0,0,0,.35)';
+    g.beginPath(); g.ellipse(br.x, br.y + s * .8, s * .9, s * .3, 0, 0, 6.28); g.fill();
+    g.fillStyle = MAT[br.mat].color;
+    g.strokeStyle = 'rgba(0,0,0,.5)'; g.lineWidth = 3;
+    g.beginPath(); g.roundRect(br.x - s, br.y - s * .78, s * 2, s * 1.56, 7); g.fill(); g.stroke();
+  }
+
+  // 飞行砖
+  for (const f of G.flying) {
+    for (let i = 0; i < f.trail.length; i++) {
+      g.globalAlpha = (i / f.trail.length) * .3;
+      g.fillStyle = MAT[f.mat].color;
+      g.beginPath(); g.arc(f.trail[i].x, f.trail[i].y, f.r * (.4 + i / f.trail.length * .5), 0, 6.28); g.fill();
+    }
+    g.globalAlpha = 1;
+    g.fillStyle = MAT[f.mat].color;
+    g.beginPath(); g.arc(f.x, f.y, f.r, 0, 6.28); g.fill();
+    g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = 2; g.stroke();
+  }
+
+  // Boss
+  const b = G.boss;
+  // 预警圈
+  if (b.tele) {
+    const k = 1 - b.tele.t / CFG.boss.slam.telegraph;
+    g.fillStyle = 'rgba(255,106,61,' + (.08 + k * .18) + ')';
+    g.beginPath(); g.arc(b.tele.x, b.tele.y, b.tele.r * (.35 + k * .65), 0, 6.28); g.fill();
+    g.strokeStyle = '#FF6A3D'; g.lineWidth = 3;
+    g.beginPath(); g.arc(b.tele.x, b.tele.y, b.tele.r * (.35 + k * .65), 0, 6.28); g.stroke();
+  }
+  // 冲撞预警线
+  if (b.mode === 'windupCharge') {
+    g.strokeStyle = 'rgba(255,106,61,.6)'; g.lineWidth = 8;
+    g.beginPath();
+    g.moveTo(b.x, b.y);
+    g.lineTo(b.x + Math.cos(b.chargeDir) * 700, b.y + Math.sin(b.chargeDir) * 700);
+    g.stroke();
+  }
+  g.fillStyle = 'rgba(0,0,0,.42)';
+  g.beginPath(); g.ellipse(b.x, b.y + b.r * .95, b.r * .9, b.r * .28, 0, 0, 6.28); g.fill();
+  g.fillStyle = b.hurt > 0 ? '#a06a56' : (b.stun > 0 ? '#5a5f52' : '#39434c');
+  g.beginPath(); g.arc(b.x, b.y, b.r, 0, 6.28); g.fill();
+  // 外壳肋条
+  g.strokeStyle = 'rgba(0,0,0,.22)'; g.lineWidth = 6;
+  for (let i = 0; i < 3; i++) {
+    g.beginPath(); g.arc(b.x, b.y, b.r - 12 - i * 16, -1.15, 1.15); g.stroke();
+  }
+  g.strokeStyle = '#5a6874'; g.lineWidth = 4;
+  g.beginPath(); g.arc(b.x, b.y, b.r, 0, 6.28); g.stroke();
+  // 履带轮
+  g.fillStyle = '#222a30';
+  g.fillRect(b.x - b.r * .86, b.y + b.r * .6, b.r * 1.72, 22);
+  g.fillStyle = '#171d22';
+  for (let i = 0; i < 5; i++) {
+    g.beginPath();
+    g.arc(b.x - b.r * .62 + i * (b.r * 1.24 / 4), b.y + b.r * .6 + 11, 7, 0, 6.28);
+    g.fill();
+  }
+  // 进料口（左向扇形，越张越宽）
+  const jaw = .55 + b.anim * .95;
+  g.fillStyle = '#0a0d10';
+  g.beginPath();
+  g.moveTo(b.x, b.y);
+  g.arc(b.x, b.y, b.r * .92, Math.PI - jaw, Math.PI + jaw);
+  g.closePath(); g.fill();
+  g.strokeStyle = b.anim > .5 ? '#FF6A3D' : '#2a333b'; g.lineWidth = 3; g.stroke();
+  // 牙
+  g.fillStyle = '#c9d3da';
+  for (let i = -2; i <= 2; i++) {
+    const a = Math.PI + i * (jaw / 2.6);
+    const tx = b.x + Math.cos(a) * b.r * .92, ty = b.y + Math.sin(a) * b.r * .92;
+    g.save(); g.translate(tx, ty); g.rotate(a);
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(-14, -6); g.lineTo(-14, 6); g.closePath(); g.fill();
+    g.restore();
+  }
+  // 排气口
+  g.fillStyle = '#2a3339';
+  g.fillRect(b.x + 6, b.y - b.r - 16, 14, 20);
+  g.fillRect(b.x + 26, b.y - b.r - 10, 14, 16);
+  if (b.spawnT > CFG.boss.spawnEvery - .8 && b.spawnT < CFG.boss.spawnEvery) {
+    burst(b.x + 12, b.y - b.r - 16, '#FF6A3D', 2, 80, .5);
+  }
+  // 眼
+  g.fillStyle = b.phase === 3 ? '#FF6A3D' : '#35D6E8';
+  g.beginPath(); g.arc(b.x + 30, b.y - 30, 11, 0, 6.28); g.fill();
+  g.fillStyle = 'rgba(255,255,255,.75)';
+  g.beginPath(); g.arc(b.x + 34, b.y - 34, 4, 0, 6.28); g.fill();
+
+  // 小怪
+  for (const m of G.minions) {
+    g.save(); g.translate(m.x, m.y);
+    g.fillStyle = 'rgba(0,0,0,.35)';
+    g.beginPath(); g.ellipse(0, m.r * .85, m.r * .9, m.r * .3, 0, 0, 6.28); g.fill();
+    // 三条腿
+    g.strokeStyle = m.hurt > 0 ? '#ffffff' : '#7d2a18'; g.lineWidth = 3;
+    for (let i = -1; i <= 1; i++) {
+      g.beginPath(); g.moveTo(i * 7, 4);
+      g.lineTo(i * 11, 15 + (i === 0 ? 3 : 0));
+      g.stroke();
+    }
+    // 钳子
+    g.fillStyle = m.hurt > 0 ? '#ffffff' : '#E0673F';
+    const fa = m.face;
+    for (const sgn of [-.5, .5]) {
+      const a = fa + sgn;
+      g.beginPath();
+      g.moveTo(Math.cos(a) * (m.r - 2), Math.sin(a) * (m.r - 2));
+      g.lineTo(Math.cos(a) * (m.r + 11) - Math.sin(a) * 6, Math.sin(a) * (m.r + 11) + Math.cos(a) * 6);
+      g.lineTo(Math.cos(a) * (m.r + 11) + Math.sin(a) * 6, Math.sin(a) * (m.r + 11) - Math.cos(a) * 6);
+      g.closePath(); g.fill();
+    }
+    // 壳
+    g.fillStyle = m.hurt > 0 ? '#ffffff' : '#C9452B';
+    g.beginPath(); g.ellipse(0, 0, m.r, m.r * .8, 0, 0, 6.28); g.fill();
+    g.strokeStyle = '#7d2a18'; g.lineWidth = 2; g.stroke();
+    g.fillStyle = 'rgba(255,255,255,.22)';
+    g.beginPath(); g.ellipse(-6, -6, 7, 4, -.5, 0, 6.28); g.fill();
+    g.fillStyle = '#0c1014';
+    g.beginPath(); g.arc(Math.cos(fa) * 8, Math.sin(fa) * 6, 4, 0, 6.28); g.fill();
+    g.restore();
+    // 血条
+    const w = 34, hp = m.hp / m.maxHp;
+    g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(m.x - w / 2, m.y - m.r - 6, w, 5);
+    g.fillStyle = '#FF6A3D'; g.fillRect(m.x - w / 2, m.y - m.r - 6, w * hp, 5);
+  }
+
+  // 玩家
+  for (const p of G.players) {
+    if (p.hp <= 0) {
+      g.fillStyle = '#2a3036';
+      g.beginPath(); g.arc(p.x, p.y, p.r, 0, 6.28); g.fill();
+      continue;
+    }
+    g.save();
+    g.translate(p.x, p.y);
+    g.scale(p.sq.x, p.sq.y);
+    g.strokeStyle = 'rgba(255,255,255,.06)'; g.lineWidth = 2;
+    g.beginPath(); g.arc(0, 0, CFG.swallowR * (p.magnetT > 0 ? 1.35 : 1), 0, 6.28); g.stroke();
+    if (p.magnetT > 0) {
+      g.strokeStyle = 'rgba(138,240,255,' + (.15 + Math.sin(G.t * 9) * .08) + ')'; g.lineWidth = 6;
+      g.beginPath(); g.arc(0, 0, SKILLS.magnet.radius * .55, 0, 6.28); g.stroke();
+    }
+    if (p.guardT > 0) {
+      g.strokeStyle = 'rgba(123,224,74,.75)'; g.lineWidth = 5;
+      g.beginPath(); g.arc(0, 0, p.r + 10, 0, 6.28); g.stroke();
+    }
+    g.fillStyle = 'rgba(0,0,0,.4)';
+    g.beginPath(); g.ellipse(0, p.r * .95, p.r * .9, p.r * .3, 0, 0, 6.28); g.fill();
+    g.fillStyle = p.invuln > 0 && Math.floor(G.t * 20) % 2 === 0 ? '#ffffff' : '#2e363e';
+    g.beginPath(); g.arc(0, 0, p.r, 0, 6.28); g.fill();
+    g.strokeStyle = p.color; g.lineWidth = 3;
+    g.beginPath(); g.arc(0, 0, p.r, 0, 6.28); g.stroke();
+    g.fillStyle = p.color;
+    g.beginPath(); g.arc(Math.cos(p.facing) * (p.r + 6), Math.sin(p.facing) * (p.r + 6), 8, 0, 6.28); g.fill();
+    if (p.press.mat) {
+      const pr = p.press.t / CFG.pressTime;
+      g.strokeStyle = MAT[p.press.mat].color; g.lineWidth = 5;
+      g.beginPath(); g.arc(0, 0, p.r + 13, -1.57, -1.57 + 6.28 * pr); g.stroke();
+    }
+    g.restore();
+  }
+
+  // 粒子 / 文字
+  for (const f of G.fx) {
+    g.globalAlpha = Math.max(0, f.life / f.max);
+    g.fillStyle = f.c;
+    g.beginPath(); g.arc(f.x, f.y, f.r, 0, 6.28); g.fill();
+  }
+  g.globalAlpha = 1;
+  g.textAlign = 'center';
+  for (const t of G.texts) {
+    g.globalAlpha = Math.max(0, 1 - t.t / t.life);
+    g.fillStyle = t.c; g.font = 'bold ' + t.size + 'px sans-serif';
+    g.fillText(t.txt, t.x, t.y);
+  }
+  g.globalAlpha = 1;
+  g.restore();
+
+  drawHud();
+  if (flash > 0) { g.fillStyle = 'rgba(' + flashColor + ',' + (flash * .15) + ')'; g.fillRect(0, 0, VIEW_W, VIEW_H); }
+  if (G.over) drawOver();
+  if (slowmoT > 0) {
+    g.strokeStyle = 'rgba(53,214,232,' + Math.min(.5, slowmoT * 2) + ')';
+    g.lineWidth = 3; g.strokeRect(2, 2, VIEW_W - 4, VIEW_H - 4);
+  }
+}
+
+function drawPanel(x, y, p, label) {
+  const g = ctx;
+  const H = 120;
+  g.fillStyle = 'rgba(8,11,14,.93)'; g.fillRect(x, y, 306, H);
+  g.strokeStyle = 'rgba(255,255,255,.08)'; g.lineWidth = 1; g.strokeRect(x + .5, y + .5, 305, H - 1);
+  g.fillStyle = p.color; g.fillRect(x, y, 4, H);
+  g.textAlign = 'left';
+  g.fillStyle = p.hp > 0 ? '#e8eef2' : '#6b7278';
+  g.font = 'bold 12px sans-serif';
+  g.fillText(label, x + 12, y + 15);
+  // HP
+  g.fillStyle = 'rgba(255,255,255,.08)'; g.fillRect(x + 12, y + 22, 282, 9);
+  g.fillStyle = p.hp > 35 ? '#7BE04A' : '#FF6A3D';
+  g.fillRect(x + 12, y + 22, 282 * (p.hp / p.maxHp), 9);
+  g.fillStyle = '#0b0f12'; g.font = 'bold 8px sans-serif';
+  g.textAlign = 'right'; g.fillText(Math.ceil(p.hp) + '/100', x + 290, y + 30); g.textAlign = 'left';
+  // 胃袋 4 格
+  KEYS.forEach((k, i) => {
+    const bx = x + 12 + i * 72, by = y + 36;
+    const n = p.belly[k];
+    g.fillStyle = n >= CFG.pressNeed ? MAT[k].color : 'rgba(255,255,255,.05)';
+    g.fillRect(bx, by, 66, 14);
+    g.fillStyle = n >= CFG.pressNeed ? '#0b0f12' : '#7d8892';
+    g.font = 'bold 9px sans-serif';
+    g.fillText(MAT[k].name + ' ' + n, bx + 5, by + 10);
+    if (n >= CFG.pressNeed) { g.fillStyle = '#0b0f12'; g.fillRect(bx + 56, by + 3, 6, 8); }
+  });
+  // 技能
+  const order = ['dash', 'magnet', 'guard'];
+  order.forEach((k, i) => {
+    const s = SKILLS[k];
+    const bx = x + 12 + i * 96, by = y + 56;
+    const ready = p.sk[k] <= 0;
+    g.fillStyle = 'rgba(255,255,255,' + (ready ? .09 : .03) + ')';
+    g.fillRect(bx, by, 88, 22);
+    g.fillStyle = ready ? s.color : '#4b545c';
+    g.fillRect(bx, by, 4, 22);
+    g.fillStyle = ready ? '#e8eef2' : '#6b7278';
+    g.font = 'bold 12px sans-serif';
+    const kc = ['Shift', 'Q', 'E'][i];
+    g.fillText(s.name + ' ' + kc, bx + 10, by + 15);
+    if (!ready) {
+      g.fillStyle = 'rgba(0,0,0,.6)';
+      g.fillRect(bx, by, 88 * (p.sk[k] / s.cd), 22);
+      g.fillStyle = '#e8eef2'; g.font = 'bold 11px sans-serif'; g.textAlign = 'right';
+      g.fillText(p.sk[k].toFixed(1) + 's', bx + 82, by + 15); g.textAlign = 'left';
+    }
+  });
+  // 砖架
+  for (let i = 0; i < CFG.rack; i++) {
+    const bx = x + 12 + i * 72, by = y + 84;
+    g.fillStyle = 'rgba(255,255,255,.05)'; g.fillRect(bx, by, 66, 22);
+    if (p.rack[i]) {
+      g.fillStyle = MAT[p.rack[i]].color; g.fillRect(bx, by, 66, 22);
+      g.fillStyle = '#0b0f12'; g.font = 'bold 11px sans-serif'; g.textAlign = 'center';
+      g.fillText(MAT[p.rack[i]].name, bx + 33, by + 15); g.textAlign = 'left';
+    }
+  }
+}
+function drawHud() {
+  const g = ctx;
+  drawPanel(14, 10, G.players[0], '单人　WASD 移动　空格 吐砖');
+
+  // Boss 血条
+  const b = G.boss;
+  const bw = 560, bh = 16, bx = VIEW_W / 2 - bw / 2, by = 26;
+  g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
+  const hp = b.hp / b.maxHp;
+  const grad = g.createLinearGradient(bx, 0, bx + bw, 0);
+  grad.addColorStop(0, '#FFC53D'); grad.addColorStop(1, '#FF6A3D');
+  g.fillStyle = grad; g.fillRect(bx, by, bw * hp, bh);
+  g.strokeStyle = '#0c1014'; g.lineWidth = 2;
+  [1 / 3, 2 / 3].forEach((t) => { g.beginPath(); g.moveTo(bx + bw * t, by); g.lineTo(bx + bw * t, by + bh); g.stroke(); });
+  g.fillStyle = 'rgba(6,9,11,.78)'; g.fillRect(VIEW_W / 2 - 132, by + bh + 2, 264, 19);
+  g.fillStyle = '#e8eef2'; g.font = 'bold 12px sans-serif'; g.textAlign = 'center';
+  g.fillText('废料压缩机　阶段 ' + b.phase + '　' + Math.ceil(b.hp) + '/' + b.maxHp, VIEW_W / 2, by + bh + 16);
+  g.textAlign = 'left';
+
+  // 触屏虚拟键：只在触屏设备显示，桌面端不遮 Boss
+  if (TOUCH) {
+    g.fillStyle = 'rgba(6,9,11,.7)'; g.fillRect(0, VIEW_H - 92, VIEW_W, 92);
+    const btns = [
+      { k: 'dash', x: VIEW_W - 500, r: 36 },
+      { k: 'magnet', x: VIEW_W - 400, r: 36 },
+      { k: 'guard', x: VIEW_W - 300, r: 36 },
+    ];
+    for (const bt of btns) {
+      const sk = SKILLS[bt.k], pl = G.players[0];
+      const ready = pl.sk[bt.k] <= 0;
+      g.fillStyle = ready ? 'rgba(53,214,232,.18)' : 'rgba(255,255,255,.05)';
+      g.beginPath(); g.arc(bt.x, VIEW_H - 100, bt.r, 0, 6.28); g.fill();
+      g.strokeStyle = ready ? sk.color : '#3b464f'; g.lineWidth = 3;
+      g.beginPath(); g.arc(bt.x, VIEW_H - 100, bt.r, 0, 6.28); g.stroke();
+      g.fillStyle = ready ? '#e8eef2' : '#6b7278'; g.font = 'bold 14px sans-serif'; g.textAlign = 'center';
+      g.fillText(sk.name, bt.x, VIEW_H - 96);
+      g.textAlign = 'left';
+    }
+    const spx = VIEW_W - 118, spy = VIEW_H - 104;
+    g.fillStyle = G.players[0].rack.length ? 'rgba(53,214,232,.22)' : 'rgba(255,255,255,.06)';
+    g.beginPath(); g.arc(spx, spy, 62, 0, 6.28); g.fill();
+    g.strokeStyle = G.players[0].rack.length ? '#35D6E8' : '#3b464f'; g.lineWidth = 3;
+    g.beginPath(); g.arc(spx, spy, 62, 0, 6.28); g.stroke();
+    g.fillStyle = '#e8eef2'; g.font = 'bold 17px sans-serif'; g.textAlign = 'center';
+    g.fillText('吐砖', spx, spy + 2);
+    g.textAlign = 'left';
+  }
+
+  // 小怪计数 / 统计（左下，避开 Boss）
+  g.fillStyle = '#5d6b76'; g.font = '12px sans-serif'; g.textAlign = 'left';
+  g.fillText('小怪 ' + G.minions.length + '　击杀 ' + G.stats.kills + '　喂对 ' + G.stats.feed + '　闸门 ' + G.gate.hp + '/3', 18, VIEW_H - 26);
+  g.textAlign = 'left';
+
+  if (G.toast && G.toast.t < 3) {
+    const a = Math.min(1, (3 - G.toast.t) / .5);
+    g.globalAlpha = a;
+    g.fillStyle = 'rgba(0,0,0,.62)';
+    g.fillRect(VIEW_W / 2 - 330, 92, 660, 30);
+    g.fillStyle = '#e8eef2'; g.font = '13px sans-serif'; g.textAlign = 'center';
+    g.fillText(G.toast.txt, VIEW_W / 2, 112);
+    g.textAlign = 'left'; g.globalAlpha = 1;
+  }
+}
+
+function drawOver() {
+  const g = ctx;
+  g.fillStyle = 'rgba(8,10,12,.86)'; g.fillRect(0, 0, VIEW_W, VIEW_H);
+  g.textAlign = 'center';
+  g.fillStyle = G.win ? '#7BE04A' : '#FF6A3D';
+  g.font = 'bold 44px sans-serif';
+  g.fillText(G.win ? '压缩机报废' : '全线停机', VIEW_W / 2, VIEW_H / 2 - 30);
+  g.fillStyle = '#8e9ba6'; g.font = '16px sans-serif';
+  g.fillText('击杀 ' + G.stats.kills + '　喂对 ' + G.stats.feed + '　喂错 ' + G.stats.wrong + '　用时 ' + G.t.toFixed(1) + 's', VIEW_W / 2, VIEW_H / 2 + 8);
+  g.fillStyle = '#e8eef2'; g.font = '18px sans-serif';
+  g.fillText('按 R 重来', VIEW_W / 2, VIEW_H / 2 + 56);
+  g.textAlign = 'left';
+}
+
+// ------------------------------------------------------------------ 循环
+reset();
+let last = 0;
+function frame(ts) {
+  const now = ts / 1000;
+  let dt = last ? now - last : 1 / 60;
+  last = now;
+  dt = Math.min(dt, 1 / 30);
+  if (hitstop > 0) hitstop -= dt;
+  else {
+    let d = dt;
+    if (slowmoT > 0) { slowmoT -= dt; d *= FEEL.slowmo.scale; }
+    update(d);
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+window.__V6 = {
+  get G() { return G; },
+  __legacy: true,
+  reset,
+  step(n, dt) {
+    for (let i = 0; i < n; i++) {
+      const d = dt || 1 / 60;
+      if (hitstop > 0) hitstop -= d;
+      else {
+        let dd = d;
+        if (slowmoT > 0) { slowmoT -= d; dd *= FEEL.slowmo.scale; }
+        update(dd);
+      }
+    }
+    draw();
+  },
+  key(code, down) { keys[code] = !!down; },
+  skill(k) { const p = G.players[0]; p.sk[k] = 0; useSkill(p, k); },
+  spit() { const p = G.players[0]; p.rack.push('metal'); spit(p); },
+  hurtBoss(v) { damageBoss(v || 300, G.boss.x - 40, G.boss.y - 60, '', false); },
+  spawnMinion,
+  feed() {
+    G.flying.push({
+      x: G.boss.x - 110, y: G.boss.y, vx: 640, vy: 0, mat: 'metal',
+      r: MAT.metal.r, t: 0, owner: G.players[0], trail: [],
+    });
+  },
+};
+</script>
+</body>
+</html>

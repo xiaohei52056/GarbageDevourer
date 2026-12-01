@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>垃圾吞噬者 V4 · 双人协作 + 手感验证</title>
+<style>
+  html,body{margin:0;height:100%;background:#070a0c;overflow:hidden;font-family:-apple-system,"Microsoft YaHei",sans-serif}
+  #wrap{position:relative;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center}
+  canvas{background:#101418;touch-action:none}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="cv"></canvas></div>
+<script>
+'use strict';
+/* ============================================================
+   V4 内核验证：双人协作 + 接力压砖 + 打击感/镜头层
+   手感参数集中在 FEEL，方便调：
+     hitstop  顿帧秒数（冻结整帧）
+     slowmo   慢放倍率 / 时长
+     shake    震屏振幅与衰减
+     punch    镜头沿冲击反方向的偏移
+     squash   挤压拉伸
+   ============================================================ */
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const VIEW_W = 1334, VIEW_H = 750;
+const WORLD_W = 1800, WORLD_H = 750;
+let scale = 1;
+function fit() {
+  const s = Math.min(window.innerWidth / VIEW_W, window.innerHeight / VIEW_H);
+  scale = s;
+  cv.width = VIEW_W; cv.height = VIEW_H;
+  cv.style.width = (VIEW_W * s) + 'px';
+  cv.style.height = (VIEW_H * s) + 'px';
+}
+addEventListener('resize', fit); fit();
+
+const MAT = {
+  metal:   { name: '金属', color: '#8FA6B8', r: 26 },
+  plastic: { name: '塑料', color: '#F08A3C', r: 24 },
+  paper:   { name: '纸',   color: '#E8D9B5', r: 22 },
+  glass:   { name: '玻璃', color: '#7FD8C4', r: 23 },
+};
+const KEYS = ['metal', 'plastic', 'paper', 'glass'];
+
+const CFG = {
+  swallowR: 70, pressNeed: 3, pressTime: 0.6, pressSlow: 0.4,
+  rack: 4, spitSpeed: 640, gravity: 260, spitCD: 0.22,
+  plate: { x: 690, y: 470, w: 150, h: 70 },
+  barrier: { x: 980, w: 34 },
+  boss: { x: 1600, y: 375, r: 96, mouthR: 64, gears: 3, open: 1.6, close: 2.6 },
+  relayR: 62,
+};
+
+// 手感参数（全部有明确数值，移植到 Cocos 时一一对应）
+const FEEL = {
+  hitstop: { press: 0.045, feed: 0.11, breakGear: 0.16, wrong: 0.08, land: 0.02 },
+  slowmo: { scale: 0.34, time: 0.22 },
+  shake: { feed: 12, breakGear: 20, wrong: 10, land: 3, decay: 26 },
+  punch: { feed: 14, breakGear: 22, wrong: 10, decay: 9 },
+  squash: { swallow: [0.86, 1.14], press: [1.16, 0.84], recover: 9 },
+  camK: 7.5, camLookAhead: 0.18, camBossWeight: 0.4,
+  buffer: 0.12,
+};
+
+let G, hitstop = 0, slowmoT = 0, flash = 0;
+
+function mkPlayer(x, color, controls) {
+  return {
+    x, y: 560, vx: 0, vy: 0, r: 24, facing: 0, color,
+    belly: { metal: 0, plastic: 0, paper: 0, glass: 0 },
+    rack: [], press: { mat: null, t: 0 },
+    hp: 100, sq: { x: 1, y: 1 }, buffer: 0, cd: 0, flashTimer: 0,
+    controls,
+  };
+}
+
+function reset() {
+  G = {
+    t: 0, players: [
+      mkPlayer(200, '#35D6E8', 'p1'),
+      mkPlayer(320, '#FF8A3C', 'p2'),
+    ],
+    items: [], bricks: [], flying: [], fx: [], texts: [],
+    plate: { on: false }, boss: { x: CFG.boss.x, y: CFG.boss.y, gear: CFG.boss.gears, open: false, timer: 1.4, anim: 0, hurt: 0, shove: 0 },
+    cam: { x: 700, y: 375, px: 0, py: 0 }, shake: 0,
+    toast: { txt: '', t: 9 }, stats: { feed: 0, wrong: 0, relay: 0 }, over: false, win: false,
+  };
+  const spots = [
+    [300, 250], [430, 200], [260, 400], [520, 300], [640, 220], [360, 600], [560, 560],
+    [470, 650], [720, 610], [780, 380], [190, 180], [400, 470], [610, 430], [700, 290],
+    [540, 140], [820, 520], [310, 510], [660, 660], [450, 360], [250, 640],
+    [900, 220], [880, 600], [1040, 320], [1120, 560], [1250, 250], [1330, 480], [1420, 640],
+  ];
+  spots.forEach((p, i) => {
+    G.items.push({ x: p[0], y: p[1], mat: KEYS[i % 4], r: 14, rot: Math.random() * 6.28 });
+  });
+  msg('P1: WASD + 空格　　P2: 方向键 + 回车　　（砖可以扔给队友接力）');
+}
+function msg(t) { G.toast = { txt: t, t: 0 }; }
+function pop(x, y, txt, c, size) { G.texts.push({ x, y, txt, c, t: 0, life: .85, size: size || 16 }); }
+function burst(x, y, c, n, spd, life) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * 6.283, s = spd * (.3 + Math.random() * .7);
+    G.fx.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: life || .38, max: life || .38, r: 2 + Math.random() * 3, c, g: 300 });
+  }
+}
+function dust(x, y, c) {
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + (Math.random() - .5) * 2.2, s = 40 + Math.random() * 90;
+    G.fx.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: .5, max: .5, r: 3 + Math.random() * 5, c, g: 120 });
+  }
+}
+function addShake(v) { G.shake = Math.max(G.shake, v); }
+function punch(dx, dy, v) { G.cam.px += dx * v; G.cam.py += dy * v; }
+
+// ------------------------------------------------------------------ 输入
+const keys = {};
+const CONTROL = {
+  p1: { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', spit: 'Space' },
+  p2: { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', spit: 'Enter' },
+};
+addEventListener('keydown', (e) => {
+  if (!keys[e.code]) {
+    if (G.over && (e.code === 'KeyR' || e.code === 'Space')) { reset(); return; }
+    if (e.code === 'KeyR') { reset(); return; }
+    for (const id of ['p1', 'p2']) {
+      if (e.code === CONTROL[id].spit) getPlayer(id).buffer = FEEL.buffer;
+    }
+  }
+  keys[e.code] = true;
+  if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'ArrowDown') e.preventDefault();
+});
+addEventListener('keyup', (e) => { keys[e.code] = false; });
+function getPlayer(id) { return G.players[id === 'p1' ? 0 : 1]; }
+
+// 触屏：左半 = P1 摇杆，右半 = 吐砖
+const touch = { id: -1, ox: 0, oy: 0, x: 0, y: 0, on: false };
+function toLocal(ev) {
+  const r = cv.getBoundingClientRect();
+  return { x: (ev.clientX - r.left) / scale, y: (ev.clientY - r.top) / scale };
+}
+cv.addEventListener('pointerdown', (ev) => {
+  const p = toLocal(ev);
+  if (G.over) { reset(); return; }
+  if (p.x > VIEW_W * .62) { getPlayer('p1').buffer = FEEL.buffer; return; }
+  touch.id = ev.pointerId; touch.ox = p.x; touch.oy = p.y; touch.on = true;
+});
+cv.addEventListener('pointermove', (ev) => {
+  if (!touch.on || ev.pointerId !== touch.id) return;
+  const p = toLocal(ev);
+  let dx = p.x - touch.ox, dy = p.y - touch.oy;
+  const len = Math.hypot(dx, dy), max = 56;
+  if (len > max) { dx = dx / len * max; dy = dy / len * max; }
+  touch.x = dx / max; touch.y = dy / max;
+});
+cv.addEventListener('pointerup', (ev) => { if (ev.pointerId === touch.id) { touch.on = false; touch.x = 0; touch.y = 0; touch.id = -1; } });
+
+// ------------------------------------------------------------------ 动作
+function spit(pl) {
+  if (!pl.rack.length || pl.cd > 0) return false;
+  const mat = pl.rack.pop();
+  pl.cd = CFG.spitCD;
+  pl.sq.x = 1.2; pl.sq.y = .82;
+  const a = pl.facing;
+  G.flying.push({
+    x: pl.x + Math.cos(a) * 36, y: pl.y + Math.sin(a) * 36,
+    vx: Math.cos(a) * CFG.spitSpeed, vy: Math.sin(a) * CFG.spitSpeed,
+    mat, r: MAT[mat].r, t: 0, owner: pl, trail: [],
+  });
+  burst(pl.x + Math.cos(a) * 34, pl.y + Math.sin(a) * 34, MAT[mat].color, 7, 150, .3);
+  return true;
+}
+
+function pressTick(pl, dt) {
+  if (pl.press.mat) {
+    pl.press.t += dt;
+    if (pl.press.t >= CFG.pressTime) {
+      const mat = pl.press.mat;
+      pl.press.mat = null; pl.press.t = 0;
+      if (pl.rack.length < CFG.rack) {
+        pl.rack.push(mat);
+        pl.sq.x = FEEL.squash.press[0]; pl.sq.y = FEEL.squash.press[1];
+        pop(pl.x, pl.y - 48, '压实 ' + MAT[mat].name + '砖', MAT[mat].color);
+        burst(pl.x, pl.y, MAT[mat].color, 12, 200, .35);
+        hitstop = Math.max(hitstop, FEEL.hitstop.press);
+      } else {
+        msg('砖架满了 —— 先吐出去');
+        pl.belly[mat] += CFG.pressNeed;
+      }
+    }
+    return;
+  }
+  for (const k of KEYS) {
+    if (pl.belly[k] >= CFG.pressNeed) {
+      pl.belly[k] -= CFG.pressNeed;
+      pl.press.mat = k; pl.press.t = 0;
+      break;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ 更新
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+
+function update(dt) {
+  if (G.over) { updateFx(dt); return; }
+  G.t += dt;
+  const boss = G.boss;
+
+  boss.timer -= dt;
+  if (boss.timer <= 0) {
+    boss.open = !boss.open;
+    boss.timer = boss.open ? CFG.boss.open : CFG.boss.close;
+    if (boss.open) msg('进料口张开 —— 金属砖吐进去卡齿轮');
+  }
+  boss.anim = lerp(boss.anim, boss.open ? 1 : 0, Math.min(1, dt * 9));
+  boss.hurt = Math.max(0, boss.hurt - dt);
+  boss.shove = Math.max(0, boss.shove - dt);
+
+  for (const pl of G.players) {
+    pressTick(pl, dt);
+    pl.cd = Math.max(0, pl.cd - dt);
+    pl.flashTimer = Math.max(0, pl.flashTimer - dt);
+
+    // 输入
+    let ax = 0, ay = 0;
+    const c = CONTROL[pl.controls];
+    if (pl.controls === 'p1' && touch.on) { ax = touch.x; ay = touch.y; }
+    else {
+      if (keys[c.left]) ax -= 1;
+      if (keys[c.right]) ax += 1;
+      if (keys[c.up]) ay -= 1;
+      if (keys[c.down]) ay += 1;
+    }
+    const len = Math.hypot(ax, ay);
+    if (len > 1) { ax /= len; ay /= len; }
+    let spd = 258 * (pl.press.mat ? CFG.pressSlow : 1);
+    const k = Math.min(1, dt * 13);
+    pl.vx = lerp(pl.vx, ax * spd, k);
+    pl.vy = lerp(pl.vy, ay * spd, k);
+    if (len > .1) {
+      const target = Math.atan2(ay, ax);
+      let diff = ((target - pl.facing + Math.PI * 3) % 6.283) - Math.PI;
+      pl.facing += diff * Math.min(1, dt * 18);
+    }
+    pl.x = clamp(pl.x + pl.vx * dt, 40, WORLD_W - 40);
+    pl.y = clamp(pl.y + pl.vy * dt, 90, WORLD_H - 40);
+
+    // 挤压回弹
+    pl.sq.x = lerp(pl.sq.x, 1, Math.min(1, dt * FEEL.squash.recover));
+    pl.sq.y = lerp(pl.sq.y, 1, Math.min(1, dt * FEEL.squash.recover));
+
+    // 输入缓冲
+    if (pl.buffer > 0) {
+      pl.buffer -= dt;
+      if (spit(pl)) pl.buffer = 0;
+    }
+
+    // 碰撞：闸门 / 砖
+    if (!G.plate.on) {
+      const b = CFG.barrier;
+      if (pl.x + pl.r > b.x && pl.x - pl.r < b.x + b.w) {
+        pl.x = pl.x < b.x ? b.x - pl.r : b.x + b.w + pl.r;
+      }
+    }
+    for (const br of G.bricks) {
+      const d = Math.hypot(pl.x - br.x, pl.y - br.y);
+      const minD = br.r + pl.r;
+      if (d < minD) {
+        const ux = (pl.x - br.x) / (d || 1), uy = (pl.y - br.y) / (d || 1);
+        pl.x = br.x + ux * minD; pl.y = br.y + uy * minD;
+      }
+    }
+
+    // 吞噬
+    for (let i = G.items.length - 1; i >= 0; i--) {
+      const it = G.items[i];
+      if (Math.hypot(it.x - pl.x, it.y - pl.y) < CFG.swallowR) {
+        pl.belly[it.mat]++;
+        pl.sq.x = FEEL.squash.swallow[0]; pl.sq.y = FEEL.squash.swallow[1];
+        burst(it.x, it.y, MAT[it.mat].color, 5, 130, .3);
+        pop(it.x, it.y - 14, '+1', MAT[it.mat].color, 14);
+        G.items.splice(i, 1);
+      }
+    }
+  }
+
+  // 玩家之间互推（避免重叠，也方便"靠近接力"）
+  const [a1, a2] = G.players;
+  const dd = Math.hypot(a1.x - a2.x, a1.y - a2.y);
+  if (dd < a1.r + a2.r) {
+    const ux = (a1.x - a2.x) / (dd || 1), uy = (a1.y - a2.y) / (dd || 1);
+    const push = (a1.r + a2.r - dd) / 2;
+    a1.x += ux * push; a1.y += uy * push;
+    a2.x -= ux * push; a2.y -= uy * push;
+  }
+
+  // 飞行砖
+  for (let i = G.flying.length - 1; i >= 0; i--) {
+    const f = G.flying[i];
+    f.t += dt;
+    f.vy += CFG.gravity * dt;
+    f.x += f.vx * dt; f.y += f.vy * dt;
+    f.trail.push({ x: f.x, y: f.y, a: 1 });
+    if (f.trail.length > 8) f.trail.shift();
+
+    // 接力：扔给队友
+    for (const pl of G.players) {
+      if (pl === f.owner) continue;
+      if (Math.hypot(f.x - pl.x, f.y - pl.y) < CFG.relayR) {
+        if (pl.rack.length < CFG.rack) {
+          pl.rack.push(f.mat);
+          pl.sq.x = 1.14; pl.sq.y = .9;
+          G.stats.relay++;
+          burst(f.x, f.y, MAT[f.mat].color, 10, 180, .3);
+          pop(pl.x, pl.y - 46, '接力 +1', MAT[f.mat].color, 15);
+          addShake(4);
+          G.flying.splice(i, 1);
+          break;
+        }
+      }
+    }
+    if (!G.flying[i]) continue;
+
+    // 进料口
+    if (Math.hypot(f.x - boss.x, f.y - boss.y) < CFG.boss.mouthR + f.r) {
+      if (boss.open) { feed(f, i); continue; }
+      f.vx *= -.3; f.vy = -160;
+    }
+    if (f.y > WORLD_H - 26) { f.y = WORLD_H - 26; land(f, i); continue; }
+    if (f.x < 24 || f.x > WORLD_W - 24 || f.y < 40 || f.t > 3) { land(f, i); continue; }
+  }
+
+  // 压板
+  const pl0 = CFG.plate;
+  let on = false;
+  for (const p of G.players) if (p.x > pl0.x && p.x < pl0.x + pl0.w && p.y > pl0.y && p.y < pl0.y + pl0.h) on = true;
+  for (const br of G.bricks) if (br.x > pl0.x && br.x < pl0.x + pl0.w && br.y > pl0.y && br.y < pl0.y + pl0.h) on = true;
+  if (on && !G.plate.on) { msg('闸门开了 —— 砖压着就是常开'); addShake(3); }
+  G.plate.on = on;
+
+  // Boss 顶撞
+  for (const p of G.players) {
+    const d = Math.hypot(p.x - boss.x, p.y - boss.y);
+    if (d < CFG.boss.r + p.r && boss.shove > 0) {
+      p.x += (p.x - boss.x) * .1; p.y += (p.y - boss.y) * .1;
+      p.hp -= dt * 20;
+      if (p.hp <= 0) { p.hp = 0; G.over = true; G.win = false; }
+    }
+  }
+
+  updateFx(dt);
+  updateCam(dt);
+}
+
+function updateFx(dt) {
+  for (let i = G.fx.length - 1; i >= 0; i--) {
+    const f = G.fx[i];
+    f.vy += (f.g || 0) * dt;
+    f.x += f.vx * dt; f.y += f.vy * dt;
+    f.vx *= .96; f.vy *= .96; f.life -= dt;
+    if (f.life <= 0) G.fx.splice(i, 1);
+  }
+  for (let i = G.texts.length - 1; i >= 0; i--) {
+    const t = G.texts[i]; t.t += dt; t.y -= 34 * dt;
+    if (t.t > t.life) G.texts.splice(i, 1);
+  }
+  if (G.toast) G.toast.t += dt;
+  G.shake = Math.max(0, G.shake - dt * FEEL.shake.decay);
+  G.cam.px *= Math.pow(0.02, dt * FEEL.punch.decay);
+  G.cam.py *= Math.pow(0.02, dt * FEEL.punch.decay);
+  flash = Math.max(0, flash - dt * 4);
+}
+
+function updateCam(dt) {
+  const [p1, p2] = G.players;
+  let tx = (p1.x + p2.x) / 2 + (p1.vx + p2.vx) * FEEL.camLookAhead;
+  let ty = (p1.y + p2.y) / 2 + (p1.vy + p2.vy) * FEEL.camLookAhead - 20;
+  if (G.boss.open && Math.hypot(p1.x - G.boss.x, p1.y - G.boss.y) < 620) {
+    tx = lerp(tx, G.boss.x - 120, FEEL.camBossWeight);
+  }
+  const hw = VIEW_W / 2, hh = VIEW_H / 2;
+  tx = clamp(tx, hw, WORLD_W - hw);
+  ty = clamp(ty, hh, WORLD_H - hh);
+  const k = Math.min(1, dt * FEEL.camK);
+  G.cam.x = lerp(G.cam.x, tx, k);
+  G.cam.y = lerp(G.cam.y, ty, k);
+}
+
+function land(f, i) {
+  G.bricks.push({ x: f.x, y: f.y, mat: f.mat, r: f.r, born: G.t });
+  dust(f.x, f.y + 6, MAT[f.mat].color);
+  addShake(FEEL.shake.land);
+  hitstop = Math.max(hitstop, FEEL.hitstop.land);
+  G.flying.splice(i, 1);
+}
+
+function feed(f, i) {
+  const boss = G.boss;
+  G.flying.splice(i, 1);
+  boss.hurt = .4; flash = .8;
+  if (f.mat === 'metal') {
+    boss.gear = Math.max(0, boss.gear - 1);
+    G.stats.feed++;
+    hitstop = Math.max(hitstop, FEEL.hitstop.breakGear);
+    slowmoT = FEEL.slowmo.time;
+    addShake(FEEL.shake.breakGear);
+    punch(-1, (Math.random() - .5) * .4, FEEL.punch.breakGear);
+    burst(boss.x - 46, boss.y, '#FFC53D', 34, 320, .5);
+    burst(boss.x - 20, boss.y, '#ffffff', 12, 240, .3);
+    pop(boss.x - 20, boss.y - 120, '齿轮卡死！', '#FFC53D', 26);
+    msg('金属砖卡住齿轮（剩 ' + boss.gear + '）');
+    if (boss.gear === 0) { G.over = true; G.win = true; msg('压缩机彻底卡死！'); }
+  } else {
+    G.stats.wrong++;
+    boss.gear = Math.min(CFG.boss.gears, boss.gear + 1);
+    boss.shove = .9;
+    hitstop = Math.max(hitstop, FEEL.hitstop.wrong);
+    addShake(FEEL.shake.wrong);
+    punch(-1, 0, -FEEL.punch.wrong * .6);
+    for (const p of G.players) {
+      const d = Math.hypot(p.x - boss.x, p.y - boss.y);
+      if (d < 340) p.hp -= 10;
+    }
+    burst(boss.x - 46, boss.y, MAT[f.mat].color, 22, 260, .45);
+    pop(boss.x - 20, boss.y - 120, '喂错了！', '#FF6A3D', 22);
+    msg('材质不对：齿轮回退一个，还被顶了一下');
+  }
+}
+
+// ------------------------------------------------------------------ 绘制
+function draw() {
+  const g = ctx;
+  g.save();
+  g.clearRect(0, 0, VIEW_W, VIEW_H);
+  g.fillStyle = '#0d1114'; g.fillRect(0, 0, VIEW_W, VIEW_H);
+
+  const sx = (Math.random() - .5) * G.shake, sy = (Math.random() - .5) * G.shake;
+  g.translate(-G.cam.x + VIEW_W / 2 + G.cam.px + sx, -G.cam.y + VIEW_H / 2 + G.cam.py + sy);
+
+  // 地面
+  g.fillStyle = '#171c21'; g.fillRect(0, 0, WORLD_W, WORLD_H);
+  g.fillStyle = '#1b2127'; g.fillRect(0, 0, CFG.barrier.x, WORLD_H);
+  g.fillStyle = '#1f262d'; g.fillRect(CFG.barrier.x + CFG.barrier.w, 0, WORLD_W, WORLD_H);
+  g.strokeStyle = '#242c34'; g.lineWidth = 1;
+  for (let x = 0; x < WORLD_W; x += 80) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, WORLD_H); g.stroke(); }
+
+  // 压板
+  const pl = CFG.plate;
+  g.strokeStyle = G.plate.on ? '#7BE04A' : '#3d4a54'; g.lineWidth = 4;
+  g.strokeRect(pl.x, pl.y, pl.w, pl.h);
+  g.fillStyle = G.plate.on ? 'rgba(123,224,74,.14)' : 'rgba(255,255,255,.02)';
+  g.fillRect(pl.x, pl.y, pl.w, pl.h);
+
+  // 闸门
+  if (!G.plate.on) {
+    g.fillStyle = '#4a5560'; g.fillRect(CFG.barrier.x, 0, CFG.barrier.w, WORLD_H);
+    g.fillStyle = '#FF6A3D';
+    for (let y = 18; y < WORLD_H; y += 46) g.fillRect(CFG.barrier.x + 4, y, CFG.barrier.w - 8, 16);
+  } else {
+    g.strokeStyle = 'rgba(123,224,74,.3)'; g.lineWidth = 2;
+    g.strokeRect(CFG.barrier.x, 0, CFG.barrier.w, WORLD_H);
+  }
+
+  // 垃圾
+  for (const it of G.items) {
+    const c = MAT[it.mat].color;
+    g.save(); g.translate(it.x, it.y); g.rotate(it.rot);
+    g.fillStyle = c;
+    if (it.mat === 'metal') g.fillRect(-12, -8, 24, 16);
+    else if (it.mat === 'plastic') { g.beginPath(); g.arc(0, 0, 12, 0, 6.28); g.fill(); }
+    else if (it.mat === 'paper') g.fillRect(-13, -9, 26, 18);
+    else { g.beginPath(); g.moveTo(0, -13); g.lineTo(11, 8); g.lineTo(-11, 8); g.closePath(); g.fill(); }
+    g.restore();
+    g.strokeStyle = 'rgba(0,0,0,.3)'; g.lineWidth = 1.5;
+    g.beginPath(); g.arc(it.x, it.y, 15, 0, 6.28); g.stroke();
+  }
+
+  // 砖
+  for (const br of G.bricks) {
+    const c = MAT[br.mat].color;
+    const s = br.r;
+    g.fillStyle = 'rgba(0,0,0,.35)';
+    g.beginPath(); g.ellipse(br.x, br.y + s * .8, s * .9, s * .3, 0, 0, 6.28); g.fill();
+    g.fillStyle = c;
+    g.strokeStyle = 'rgba(0,0,0,.5)'; g.lineWidth = 3;
+    g.beginPath(); g.roundRect(br.x - s, br.y - s * .78, s * 2, s * 1.56, 7); g.fill(); g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(br.x - s * .7, br.y - s * .4); g.lineTo(br.x + s * .7, br.y - s * .4); g.stroke();
+  }
+
+  // 飞行砖 + 拖尾
+  for (const f of G.flying) {
+    f.trail.forEach((t, i) => {
+      g.globalAlpha = (i / f.trail.length) * .35;
+      g.fillStyle = MAT[f.mat].color;
+      g.beginPath(); g.arc(t.x, t.y, f.r * (.4 + i / f.trail.length * .5), 0, 6.28); g.fill();
+    });
+    g.globalAlpha = 1;
+    g.fillStyle = MAT[f.mat].color;
+    g.beginPath(); g.arc(f.x, f.y, f.r, 0, 6.28); g.fill();
+    g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = 2; g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,.5)'; g.lineWidth = 1.5;
+    g.beginPath(); g.arc(f.x - f.r * .3, f.y - f.r * .3, f.r * .35, 0, 6.28); g.stroke();
+  }
+
+  // Boss
+  const b = G.boss;
+  g.fillStyle = 'rgba(0,0,0,.4)';
+  g.beginPath(); g.ellipse(b.x, b.y + CFG.boss.r * .95, CFG.boss.r * .9, CFG.boss.r * .28, 0, 0, 6.28); g.fill();
+  g.fillStyle = b.hurt > 0 ? '#a06a56' : '#39434c';
+  g.beginPath(); g.arc(b.x, b.y, CFG.boss.r, 0, 6.28); g.fill();
+  g.strokeStyle = '#5a6874'; g.lineWidth = 4; g.stroke();
+  const jaw = .32 + b.anim * .9;
+  g.fillStyle = '#0a0d10';
+  g.beginPath();
+  g.moveTo(b.x - CFG.boss.r * .9, b.y);
+  g.arc(b.x, b.y, CFG.boss.r * .9, Math.PI - jaw, Math.PI + jaw);
+  g.closePath(); g.fill();
+  g.strokeStyle = b.anim > .5 ? '#FF6A3D' : '#2a333b'; g.lineWidth = 3; g.stroke();
+  if (b.anim > .35) {
+    g.strokeStyle = 'rgba(255,106,61,' + (b.anim * .5) + ')'; g.lineWidth = 6;
+    g.beginPath(); g.arc(b.x - 30, b.y, CFG.boss.r + 10 + (1 - b.anim) * 30, Math.PI - .9, Math.PI + .9); g.stroke();
+  }
+  g.fillStyle = '#8FA6B8';
+  for (let i = -3; i <= 3; i++) {
+    const a = Math.PI + i * (jaw / 3.6);
+    g.fillRect(b.x + Math.cos(a) * CFG.boss.r * .78 - 4, b.y + Math.sin(a) * CFG.boss.r * .78 - 4, 8, 8);
+  }
+  for (let i = 0; i < CFG.boss.gears; i++) {
+    const cx = b.x + 40 + i * 28, cy = b.y + 60;
+    g.beginPath(); g.arc(cx, cy, 9, 0, 6.28);
+    g.fillStyle = i < b.gear ? '#FFC53D' : '#39434c'; g.fill();
+    g.strokeStyle = '#0c1014'; g.lineWidth = 2; g.stroke();
+  }
+
+  // 玩家
+  for (const p of G.players) {
+    g.save();
+    g.translate(p.x, p.y);
+    g.scale(p.sq.x, p.sq.y);
+    g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 2;
+    g.beginPath(); g.arc(0, 0, CFG.swallowR, 0, 6.28); g.stroke();
+    g.fillStyle = 'rgba(0,0,0,.4)';
+    g.beginPath(); g.ellipse(0, p.r * .95, p.r * .9, p.r * .3, 0, 0, 6.28); g.fill();
+    g.fillStyle = p.flashTimer > 0 ? '#ffffff' : '#2e363e';
+    g.beginPath(); g.arc(0, 0, p.r, 0, 6.28); g.fill();
+    g.strokeStyle = p.color; g.lineWidth = 3;
+    g.beginPath(); g.arc(0, 0, p.r, 0, 6.28); g.stroke();
+    const mx = Math.cos(p.facing) * (p.r + 6), my = Math.sin(p.facing) * (p.r + 6);
+    g.fillStyle = p.color;
+    g.beginPath(); g.arc(mx, my, 8, 0, 6.28); g.fill();
+    if (p.press.mat) {
+      const pr = p.press.t / CFG.pressTime;
+      g.strokeStyle = MAT[p.press.mat].color; g.lineWidth = 5;
+      g.beginPath(); g.arc(0, 0, p.r + 13, -1.57, -1.57 + 6.28 * pr); g.stroke();
+    }
+    // 砖架小点
+    p.rack.forEach((m, i) => {
+      g.fillStyle = MAT[m].color;
+      g.fillRect(-14 + i * 8, -p.r - 20, 6, 6);
+    });
+    g.restore();
+  }
+
+  // 粒子 / 文字
+  for (const f of G.fx) {
+    g.globalAlpha = Math.max(0, f.life / f.max);
+    g.fillStyle = f.c;
+    g.beginPath(); g.arc(f.x, f.y, f.r, 0, 6.28); g.fill();
+  }
+  g.globalAlpha = 1;
+  g.textAlign = 'center';
+  for (const t of G.texts) {
+    g.globalAlpha = Math.max(0, 1 - t.t / t.life);
+    g.fillStyle = t.c;
+    g.font = 'bold ' + t.size + 'px sans-serif';
+    g.fillText(t.txt, t.x, t.y);
+  }
+  g.globalAlpha = 1;
+  g.restore();
+
+  drawHud();
+  if (flash > 0) { g.fillStyle = 'rgba(255,120,70,' + (flash * .16) + ')'; g.fillRect(0, 0, VIEW_W, VIEW_H); }
+  if (G.over) drawOver();
+  if (slowmoT > 0) {
+    g.strokeStyle = 'rgba(53,214,232,' + Math.min(.5, slowmoT * 2) + ')';
+    g.lineWidth = 3; g.strokeRect(2, 2, VIEW_W - 4, VIEW_H - 4);
+  }
+}
+
+function drawPanel(x, y, p, label) {
+  const g = ctx;
+  g.fillStyle = 'rgba(0,0,0,.46)'; g.fillRect(x, y, 300, 108);
+  g.fillStyle = p.color; g.fillRect(x, y, 4, 108);
+  g.textAlign = 'left';
+  g.fillStyle = '#e8eef2'; g.font = 'bold 13px sans-serif';
+  g.fillText(label, x + 12, y + 18);
+  // HP
+  g.fillStyle = 'rgba(255,255,255,.08)'; g.fillRect(x + 12, y + 26, 276, 8);
+  g.fillStyle = p.hp > 35 ? '#7BE04A' : '#FF6A3D';
+  g.fillRect(x + 12, y + 26, 276 * (p.hp / 100), 8);
+  // 胃袋
+  KEYS.forEach((k, i) => {
+    const bx = x + 12 + i * 70, by = y + 42;
+    g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(bx, by, 64, 26);
+    g.fillStyle = MAT[k].color; g.fillRect(bx, by, 4, 26);
+    g.fillStyle = '#e8eef2'; g.font = 'bold 15px sans-serif';
+    g.fillText(String(p.belly[k]), bx + 10, by + 18);
+    g.fillStyle = MAT[k].color; g.font = '10px sans-serif';
+    g.fillText(MAT[k].name, bx + 28, by + 18);
+  });
+  // 砖架
+  for (let i = 0; i < CFG.rack; i++) {
+    const bx = x + 12 + i * 70, by = y + 74;
+    g.fillStyle = 'rgba(255,255,255,.05)'; g.fillRect(bx, by, 64, 22);
+    if (p.rack[i]) {
+      g.fillStyle = MAT[p.rack[i]].color; g.fillRect(bx, by, 64, 22);
+      g.fillStyle = '#0c1014'; g.font = 'bold 11px sans-serif'; g.textAlign = 'center';
+      g.fillText(MAT[p.rack[i]].name, bx + 32, by + 15); g.textAlign = 'left';
+    }
+  }
+}
+
+function drawHud() {
+  const g = ctx;
+  drawPanel(16, 14, G.players[0], 'P1　WASD + 空格');
+  drawPanel(16, 130, G.players[1], 'P2　方向键 + 回车');
+
+  // 顶部任务 + 齿轮
+  g.fillStyle = 'rgba(0,0,0,.5)'; g.fillRect(VIEW_W / 2 - 190, 14, 380, 34);
+  g.fillStyle = '#e8eef2'; g.font = '14px sans-serif'; g.textAlign = 'center';
+  g.fillText('用金属砖卡住 3 个齿轮（剩 ' + G.boss.gear + '）', VIEW_W / 2, 36);
+  g.textAlign = 'left';
+
+  // 星级提示：接力次数
+  g.fillStyle = '#5d6b76'; g.font = '12px sans-serif'; g.textAlign = 'right';
+  g.fillText('接力 ' + G.stats.relay + '　喂对 ' + G.stats.feed + '　喂错 ' + G.stats.wrong, VIEW_W - 20, VIEW_H - 18);
+  g.textAlign = 'left';
+
+  if (G.toast && G.toast.t < 3) {
+    const a = Math.min(1, (3 - G.toast.t) / .5);
+    g.globalAlpha = a;
+    g.fillStyle = 'rgba(0,0,0,.6)';
+    g.fillRect(VIEW_W / 2 - 320, VIEW_H - 108, 640, 36);
+    g.fillStyle = '#e8eef2'; g.font = '14px sans-serif'; g.textAlign = 'center';
+    g.fillText(G.toast.txt, VIEW_W / 2, VIEW_H - 84);
+    g.textAlign = 'left'; g.globalAlpha = 1;
+  }
+}
+
+function drawOver() {
+  const g = ctx;
+  g.fillStyle = 'rgba(8,10,12,.86)'; g.fillRect(0, 0, VIEW_W, VIEW_H);
+  g.textAlign = 'center';
+  g.fillStyle = G.win ? '#7BE04A' : '#FF6A3D';
+  g.font = 'bold 44px sans-serif';
+  g.fillText(G.win ? '压缩机卡死了' : '两台机器都报废了', VIEW_W / 2, VIEW_H / 2 - 36);
+  g.fillStyle = '#8e9ba6'; g.font = '16px sans-serif';
+  g.fillText('接力 ' + G.stats.relay + ' 次　喂对 ' + G.stats.feed + '　喂错 ' + G.stats.wrong + '　用时 ' + G.t.toFixed(1) + 's', VIEW_W / 2, VIEW_H / 2 + 6);
+  g.fillStyle = '#e8eef2'; g.font = '18px sans-serif';
+  g.fillText('按 R 重来', VIEW_W / 2, VIEW_H / 2 + 54);
+  g.textAlign = 'left';
+}
+
+// ------------------------------------------------------------------ 主循环
+reset();
+let last = 0;
+function frame(ts) {
+  const now = ts / 1000;
+  let dt = last ? now - last : 1 / 60;
+  last = now;
+  dt = Math.min(dt, 1 / 30);
+
+  if (hitstop > 0) { hitstop -= dt; }
+  else {
+    let d = dt;
+    if (slowmoT > 0) { slowmoT -= dt; d *= FEEL.slowmo.scale; }
+    update(d);
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// 调试钩子
+window.__V4 = {
+  get G() { return G; },
+  reset,
+  step(n, dt) {
+    for (let i = 0; i < n; i++) {
+      const d = dt || 1 / 60;
+      if (hitstop > 0) hitstop -= d;
+      else {
+        let dd = d;
+        if (slowmoT > 0) { slowmoT -= d; dd *= FEEL.slowmo.scale; }
+        update(dd);
+      }
+    }
+    draw();
+  },
+  key(code, down) { keys[code] = !!down; },
+  spit(id) { getPlayer(id).buffer = FEEL.buffer; },
+  feedMat(mat) { // 直接投一块砖，用于截图
+    G.flying.push({ x: G.boss.x - 120, y: G.boss.y, vx: 520, vy: 0, mat, r: MAT[mat].r, t: 0, owner: G.players[0], trail: [] });
+  },
+  cam() { return G.cam; },
+};
+</script>
+</body>
+</html>

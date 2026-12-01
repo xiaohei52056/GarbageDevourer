@@ -1,0 +1,88 @@
+{
+  "_note": "首关《废弃机械回收站》配置。4 区 + 分拣中心 + Boss 场，180 秒主线。坐标为 3460×1500 世界单位（横屏 1334×750，相机缩放 1.2）。布局：上排 C/D，下排 A/B，中间分拣中心，最右 Boss 场。",
+  "_schema": 2,
+  "levelId": "L01",
+  "name": "废弃机械回收站",
+  "targetDuration": 180,
+  "world": { "width": 3460, "height": 1500 },
+  "camera": { "zoom": 1.2, "deadZone": 0, "smoothK": 8, "bossFramingWeight": 0.42 },
+  "zones": [
+    { "id": "A", "name": "入口",       "rect": { "x": 60,   "y": 780,  "w": 1090, "h": 600 }, "spawn": [["iron", 9], ["can", 4], ["bottle", 5], ["box", 3], ["paper", 3]], "teaches": ["移动", "自动吞噬", "载荷"] },
+    { "id": "B", "name": "金属堆",     "rect": { "x": 1230, "y": 950,  "w": 900,  "h": 430 }, "spawn": [["iron", 8], ["screw", 8], ["can", 5], ["motor", 2]], "teaches": ["磁吸", "纯度", "撞角"], "enemies": [{ "type": "crab", "count": 1 }] },
+    { "id": "C", "name": "生活废料",   "rect": { "x": 60,   "y": 120,  "w": 1090, "h": 600 }, "spawn": [["bottle", 7], ["bucket", 4], ["box", 5], ["paper", 4]], "teaches": ["摩擦", "弹盾/纸翼"], "enemies": [{ "type": "crab", "count": 1 }] },
+    { "id": "D", "name": "玻璃回收",   "rect": { "x": 1230, "y": 120,  "w": 900,  "h": 300 }, "spawn": [["gbot", 7], ["jar", 4], ["iron", 3]], "teaches": ["棱镜"] },
+    { "id": "S", "name": "分拣中心",   "rect": { "x": 1230, "y": 420,  "w": 900,  "h": 530 }, "teaches": ["卸货", "机体升级"] },
+    { "id": "H", "name": "Boss 场",    "rect": { "x": 2250, "y": 300,  "w": 1170, "h": 1080 }, "teaches": ["材质解题"] }
+  ],
+  "walls": [
+    { "x": 0,    "y": 720,  "w": 1230, "h": 60 },
+    { "x": 1150, "y": 40,   "w": 80,   "h": 260 },
+    { "x": 1150, "y": 560,  "w": 80,   "h": 160 },
+    { "x": 1150, "y": 780,  "w": 80,   "h": 200 },
+    { "x": 1150, "y": 1240, "w": 80,   "h": 220 },
+    { "x": 2130, "y": 0,    "w": 120,  "h": 300 },
+    { "x": 2130, "y": 300,  "w": 120,  "h": 520 },
+    { "x": 2130, "y": 1100, "w": 120,  "h": 360 },
+    { "x": 0,    "y": 0,    "w": 3460, "h": 120 },
+    { "x": 0,    "y": 1380, "w": 3460, "h": 120 },
+    { "x": 0,    "y": 0,    "w": 40,   "h": 1500 },
+    { "x": 3420, "y": 0,    "w": 40,   "h": 1500 }
+  ],
+  "gates": [
+    { "id": "ironGate",  "type": "iron",  "rect": { "x": 1150, "y": 980,  "w": 80,  "h": 260 }, "hp": 3, "requires": "ram",   "failHint": "装甲太厚：需要先打印「撞角」" },
+    { "id": "glassNet",  "type": "glass", "rect": { "x": 1150, "y": 300,  "w": 80,  "h": 260 }, "hp": 2, "requires": "prism", "altRequires": "wing", "failHint": "玻璃网：需要「棱镜」切割，或用「纸翼」绕行" },
+    { "id": "bossDoor",  "type": "boss",  "rect": { "x": 2130, "y": 820,  "w": 120, "h": 280 }, "unlockBy": "stationActivated" }
+  ],
+  "station": { "rect": { "x": 1560, "y": 620, "w": 280, "h": 190 }, "unloadRadius": 170, "unlocksBossDoor": true },
+  "hazards": [
+    { "id": "oil", "type": "oil", "rect": { "x": 200, "y": 170, "w": 420, "h": 210 }, "moveSpeedMul": 0.85, "turnRateMul": 0.8, "negatedBy": "wing" }
+  ],
+  "props": [
+    { "x": 430,  "y": 1300, "r": 46 }, { "x": 900,  "y": 920,  "r": 40 },
+    { "x": 1660, "y": 1280, "r": 52 }, { "x": 1760, "y": 200,  "r": 46 },
+    { "x": 1480, "y": 520,  "r": 38 }, { "x": 2700, "y": 520,  "r": 54 },
+    { "x": 3100, "y": 1200, "r": 48 }
+  ],
+  "missions": [
+    { "id": "M01", "type": "breakGate",  "target": "ironGate",  "count": 1, "required": true, "reward": { "metal": 10 } },
+    { "id": "M02", "type": "collect",    "target": "metal",     "count": 40, "required": false, "reward": { "metal": 5 } },
+    { "id": "M03", "type": "unload",     "target": "station",   "count": 1, "required": true, "reward": { "exp": 10 } },
+    { "id": "M04", "type": "killBoss",   "target": "compactor", "count": 1, "required": true, "reward": { "metal": 40, "specialCore": 1 } }
+  ],
+  "boss": {
+    "id": "compactor",
+    "name": "废料压缩机",
+    "position": { "x": 2840, "y": 880 },
+    "radius": 118,
+    "hp": 900,
+    "arenaSpawn": { "rect": { "x": 2320, "y": 360, "w": 1020, "h": 1060 }, "interval": 1.4, "pool": ["iron", "gbot", "bottle", "can"] },
+    "phases": [
+      {
+        "phase": 1,
+        "name": "装甲",
+        "hpUntil": 600,
+        "slam": { "cooldown": 3.4, "telegraph": 0.9, "radius": 150, "damage": 20 },
+        "damageRule": { "onlyModule": "ram", "ramDamage": 96, "otherDamage": 16 },
+        "hint": "只有「撞角」冲撞能破甲"
+      },
+      {
+        "phase": 2,
+        "name": "喷射",
+        "hpUntil": 300,
+        "spit": { "cooldown": 2.3, "count": 3, "spread": 0.26, "speed": 270, "damage": 12 },
+        "slam": { "cooldown": 4.2, "telegraph": 0.85, "radius": 140, "damage": 20 },
+        "damageRule": { "reflectDamage": 78, "dashDamage": 44 },
+        "hint": "用「弹盾」把废料弹回去"
+      },
+      {
+        "phase": 3,
+        "name": "核心暴露",
+        "hpUntil": 0,
+        "spit": { "cooldown": 1.9, "count": 3, "spread": 0.30, "speed": 300, "damage": 12 },
+        "damageRule": { "prismDamage": 130, "otherDamage": 42 },
+        "hint": "核心裹着玻璃罩：用「棱镜」切割"
+      }
+    ]
+  },
+  "rewards": { "firstClear": { "metal": 30, "plastic": 15, "paper": 10, "glass": 10, "specialCore": 1, "exp": 30 } }
+}

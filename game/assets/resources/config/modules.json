@@ -1,0 +1,67 @@
+{
+  "_note": "四模块配置。每项必须同时给出『收益』与『代价』，否则会退化成纯数值加成。",
+  "_schema": 1,
+  "printCost": 8,
+  "swapCost": 6,
+  "swapCastTime": 1.2,
+  "modules": [
+    {
+      "key": "ram",
+      "name": "撞角",
+      "material": "metal",
+      "icon": "UI_Mod_Ram",
+      "physicsBasis": "动量 p=mv；质量与硬度决定破甲能力",
+      "effects": {
+        "dashDamageMul": 2.2,
+        "moveSpeedMul": 0.92,
+        "turnRateMul": 0.88,
+        "breakIronGate": true,
+        "impactStun": 0.4
+      },
+      "unlocks": "铁门、Boss 第一阶段装甲"
+    },
+    {
+      "key": "shield",
+      "name": "弹盾",
+      "material": "plastic",
+      "icon": "UI_Mod_Shield",
+      "physicsBasis": "弹性形变与能量回弹",
+      "effects": {
+        "damageTakenMul": 0.55,
+        "reflectProjectile": true,
+        "reflectDamage": 78,
+        "dashDamageMul": 0.8
+      },
+      "unlocks": "Boss 第二阶段喷射弹幕"
+    },
+    {
+      "key": "wing",
+      "name": "纸翼",
+      "material": "paper",
+      "icon": "UI_Mod_Wing",
+      "physicsBasis": "质量小、摩擦系数低、可短距滑翔",
+      "effects": {
+        "moveSpeedMul": 1.14,
+        "swallowRadiusMul": 1.12,
+        "ignoreOilSlow": true,
+        "ignoreConveyor": true,
+        "knockbackTakenMul": 1.6
+      },
+      "unlocks": "油污区、传送带逆行、玻璃网缝隙绕行"
+    },
+    {
+      "key": "prism",
+      "name": "棱镜",
+      "material": "glass",
+      "icon": "UI_Mod_Prism",
+      "physicsBasis": "折射与切割；脆性材料",
+      "effects": {
+        "materialYieldMul": 1.5,
+        "breakGlassNet": true,
+        "contactBurstDamage": 15,
+        "breakChanceOnHit": 0.15
+      },
+      "unlocks": "玻璃墙、铁丝网、Boss 第三阶段核心护罩"
+    }
+  ]
+}

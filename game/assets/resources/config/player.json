@@ -1,0 +1,33 @@
+{
+  "_note": "玩家与技能基线。与设计文档 §7.1 一致，全部为内部逻辑单位，需真机试玩微调。",
+  "_schema": 1,
+  "player": {
+    "hp": 100,
+    "moveSpeed": 190,
+    "turnRate": 540,
+    "swallowRadius": 78,
+    "loadCapacity": 100,
+    "energy": 100,
+    "energyRegen": 7,
+    "invulnTime": 0.8,
+    "scrapRespawn": 5.0,
+    "scrapLoadLoss": 0.3
+  },
+  "loadStates": [
+    { "name": "轻载", "min": 0, "max": 60, "moveSpeedMul": 1.0, "turnRateMul": 1.0, "swallowMul": 1.0 },
+    { "name": "重载", "min": 60, "max": 100, "moveSpeedMul": 0.92, "turnRateMul": 0.9, "swallowMul": 1.0 },
+    { "name": "满载", "min": 100, "max": 100, "moveSpeedMul": 0.8, "turnRateMul": 0.85, "swallowMul": 0.45, "rejectMassAbove": 4.5 }
+  ],
+  "skills": {
+    "magnet": { "radius": 215, "duration": 2.2, "cooldown": 7, "energyCost": 18, "accel": 900 },
+    "dash":   { "speed": 780, "duration": 0.3, "cooldown": 4.6, "energyCost": 20, "damage": 40 }
+  },
+  "unload": { "duration": 1.2, "scorePerLoad": 3, "baseBonus": 40 },
+  "growth": {
+    "levels": [
+      { "level": 1, "name": "拾荒者", "scale": 1.0, "swallowBonus": 0, "unloadsRequired": 0 },
+      { "level": 2, "name": "收割者", "scale": 1.10, "swallowBonus": 8, "unloadsRequired": 1 },
+      { "level": 3, "name": "废铁暴君", "scale": 1.22, "swallowBonus": 16, "unloadsRequired": 3 }
+    ]
+  }
+}

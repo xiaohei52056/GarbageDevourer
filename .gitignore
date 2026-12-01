@@ -1,0 +1,23 @@
+# ── Cocos Creator 生成物（可重新生成，勿提交）─────────────
+game/library/
+game/temp/
+game/local/
+game/build/
+game/profiles/
+*.log
+
+# ── 编译产物 ───────────────────────────────────────────
+tools/build/
+dist/
+
+# ── 依赖 ──────────────────────────────────────────────
+node_modules/
+
+# ── 系统垃圾 ──────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── 临时补丁脚本（一次性，不必入库）────────────────────
+tools/_fix_*.js
+tools/_patch*.js
