@@ -13,7 +13,7 @@
  *   gDyn    : 砖/料/小怪/玩家/Boss/动效 —— 每帧重画，但同色图元合并成一次 fill
  * 镜头位移不再烘焙进坐标，改为整体平移 worldRoot，静态层才能复用。
  */
-import { Color, Graphics, Label, Layers, Node, UITransform } from 'cc';
+import { Color, Graphics, Label, Layers, Node, sys, UITransform } from 'cc';
 import { World } from '../core/v8/World';
 import {
   Boss, Brick, CFG, Flying, GameEvent, Item, MATS, MAT_NAME, Mat, Minion, Player, WORLD,
@@ -66,6 +66,11 @@ export class RendererV8 {
 
   /** 状态层签名：变了才重画压板/闸门/落门 */
   private stateSig = '';
+
+  /** 开始界面：逻辑不跑，只出标题 + 规则 */
+  titleMode = true;
+  /** 静音状态（Boot 同步过来，只用于角标） */
+  mutedUi = false;
 
   /** 最近一帧的绘制耗时（ms），HUD 可按需显示 */
   msDraw = 0;
@@ -167,6 +172,8 @@ export class RendererV8 {
       if (n.active) n.active = false;
     }
   }
+
+  showToast(text: string) { this.toast.text = text; this.toast.t = 2.4; }
 
   // ------------------------------------------------------------ 事件（表现）
   onEvent(e: GameEvent) {
@@ -617,6 +624,8 @@ export class RendererV8 {
     const p = w.player;
     g.clear();
 
+    if (this.titleMode) { this.drawTitle(); return; }
+
     // 左：血条
     const hx = -DW / 2 + 26, hy = DH / 2 - 54;
     g.fillColor = C(0, 0, 0, 160);
@@ -757,7 +766,7 @@ export class RendererV8 {
         '受伤 ' + st.hurt + ' 次',
       ];
       for (let i = 0; i < lines.length; i++) this.label(0, 96 - i * 34, lines[i], i === 0 ? 20 : 18, C(210, 220, 228));
-      this.label(0, -DH / 2 + 110, '按 R 重开', 20, C(53, 214, 232));
+      this.label(0, -DH / 2 + 110, '按 R 重开　按 T 回标题', 20, C(53, 214, 232));
     }
 
     // 闪屏
@@ -767,9 +776,69 @@ export class RendererV8 {
       g.fill();
     }
 
+    // 手机：把触屏热区画出来（未画之前只能凭感觉点）
+    if (sys.isMobile) this.drawTouchPad();
+
+    // 静音角标
+    if (this.mutedUi) this.label(DW / 2 - 20, -DH / 2 + 24, '静音 M', 12, C(200, 120, 110), 'r');
+
     // 帧耗时（#perf 才显示）
     if (this.perfOn) {
       this.label(DW / 2 - 20, DH / 2 - 18, 'draw ' + this.msDraw.toFixed(1) + 'ms', 12, C(180, 200, 210), 'r');
     }
+  }
+  /** 触屏：左下摇杆 + 右下四键，坐标与 Boot 的命中区一致 */
+  private drawTouchPad() {
+    const g = this.gHud;
+    // 摇杆区
+    g.fillColor = C(255, 255, 255, 18);
+    g.circle(-DW / 2 + 110, -DH / 2 + 110, 62);
+    g.fill();
+    g.strokeColor = C(255, 255, 255, 40);
+    g.lineWidth = 2;
+    g.circle(-DW / 2 + 110, -DH / 2 + 110, 62);
+    g.stroke();
+
+    const bx = DW / 2 - 100, by = -DH / 2 + 100;
+    const btns: Array<[number, number, number, string]> = [
+      [bx, by, 62, '吐'],
+      [bx - 150, by, 56, '冲'],
+      [bx - 150, by + 130, 48, '吸'],
+      [bx - 40, by + 150, 48, '盾'],
+    ];
+    for (const [x, y, r, t] of btns) {
+      g.fillColor = C(18, 26, 32, 150);
+      g.circle(x, y, r);
+      g.fill();
+      g.strokeColor = C(53, 214, 232, 120);
+      g.lineWidth = 2;
+      g.circle(x, y, r);
+      g.stroke();
+      this.label(x, y, t, Math.round(r * 0.62), C(226, 240, 246));
+    }
+  }
+
+  /** 开始界面 */
+  private drawTitle() {
+    const g = this.gHud;
+    g.fillColor = C(6, 10, 14, 232);
+    g.rect(-DW / 2, -DH / 2, DW, DH);
+    g.fill();
+
+    this.label(0, 196, '垃圾吞噬者', 54, C(123, 224, 74));
+    this.label(0, 142, '单人 Demo　吞 → 压实 → 吐砖 → 喂爆', 20, C(140, 170, 186));
+
+    const lines = [
+      'WASD / 方向键 移动，走过废料就吞进肚子',
+      '同材质攒满 3 件自动压实成砖（压实期间移速变慢）',
+      'J 吐砖：砖直线飞出去，停下就变成永久地形',
+      '把砖吐到压板上 → 闸门开 3 层 → 穿过去进压缩机大厅',
+      'L 冲刺撞开　K 磁吸把落地砖吸回肚子　E 护盾反弹',
+      'Boss 张嘴时喂金属砖，喂错料它会回血',
+    ];
+    for (let i = 0; i < lines.length; i++) this.label(0, 74 - i * 30, lines[i], 17, C(206, 218, 228));
+
+    if (Math.sin(this.time * 4) > -0.35) this.label(0, -146, '按 空格 / 点击屏幕 开始', 24, C(255, 197, 61));
+    this.label(0, -192, 'M 静音　　F1 帧耗时', 13, C(110, 126, 136));
   }
 }

@@ -11,6 +11,7 @@ import {
 import { World } from './core/v8/World';
 import { RendererV8 } from './view/RendererV8';
 import { GameEvent } from './core/v8/Types';
+import { SfxV8 } from './audio/SfxV8';
 
 const { ccclass } = _decorator;
 
@@ -22,6 +23,9 @@ export class Boot extends Component {
   private world: World | null = null;
   private renderer: RendererV8 | null = null;
   private tips: Node | null = null;
+  private sfx = new SfxV8();
+  /** false = 停在开始界面 */
+  private started = false;
 
   private keys = new Set<number>();
   private joyId = -1;
@@ -50,6 +54,7 @@ export class Boot extends Component {
     }
     this.bindInput();
     this.exposeDebug();
+    if (this.renderer) this.renderer.titleMode = true;
     this.applyScenario();
   }
 
@@ -98,6 +103,7 @@ export class Boot extends Component {
     const p = this.toLocal(e.getUILocation());
     const id = e.getID();
 
+    if (!this.started) { this.startRun(); return; }
     if (w.over) { this.restart(); return; }
 
     // 左下摇杆热区
@@ -137,6 +143,16 @@ export class Boot extends Component {
     this.keys.add(e.keyCode);
     const w = this.world;
     if (!w) return;
+    if (e.keyCode === KeyCode.SPACE || e.keyCode === KeyCode.ENTER) {
+      if (!this.started) { this.startRun(); return; }
+    }
+    if (e.keyCode === KeyCode.KEY_M) {
+      const m = this.sfx.toggleMute();
+      if (this.renderer) { this.renderer.mutedUi = m; this.renderer.showToast(m ? '静音' : '声音已开'); }
+      return;
+    }
+    if (e.keyCode === KeyCode.KEY_T) { this.toTitle(); return; }
+    if (!this.started) return;
     if (e.keyCode === KeyCode.KEY_R) { this.restart(); return; }
     if (e.keyCode === KeyCode.KEY_J) { w.request('spit'); return; }
     if (e.keyCode === KeyCode.KEY_L) { w.request('dash'); return; }
@@ -166,6 +182,9 @@ export class Boot extends Component {
     if (!w || !r) return;
     const step = Math.min(dt, 1 / 20);
 
+    // 开始界面：逻辑不跑，只出画
+    if (!this.started) { r.render(step); return; }
+
     // 顿帧：逻辑冻结，表现继续
     if (this.hitstop > 0) { this.hitstop -= step; r.render(step); return; }
 
@@ -188,10 +207,35 @@ export class Boot extends Component {
     const r = this.renderer;
     if (!r) return;
     for (const e of evs) {
-      if (e.type === 'hitstop') this.hitstop = Math.max(this.hitstop, e.t || 0.04);
+      if (e.type === 'sfx') this.sfx.play(e.name || '');
+      else if (e.type === 'hitstop') this.hitstop = Math.max(this.hitstop, e.t || 0.04);
       else if (e.type === 'slowmo') this.slow = Math.max(this.slow, e.t || 0.2);
       r.onEvent(e);
     }
+  }
+
+  /** 开始界面 → 开局 */
+  private startRun() {
+    const w = this.world;
+    const r = this.renderer;
+    if (!w || !r) return;
+    this.sfx.resume();
+    this.started = true;
+    r.titleMode = false;
+    r.camX = 0;
+    this.hitstop = 0;
+    this.slow = 0;
+    w.reset((Date.now() & 0xffff) || 7);
+    this.sfx.play('objective');
+  }
+
+  /** 回标题 */
+  private toTitle() {
+    const r = this.renderer;
+    if (!r) return;
+    this.started = false;
+    r.titleMode = true;
+    r.camX = 0;
   }
 
   private restart() {
@@ -211,6 +255,10 @@ export class Boot extends Component {
     const hash: string = (loc && loc.hash) || '';
     if (!hash) return;
     if (hash.indexOf('perf') >= 0 && this.renderer) this.renderer.perfOn = true;
+    const scen = ['spit', 'hall', 'boss', 'over'].some((k) => hash.indexOf(k) >= 0);
+    if (!scen) return;
+    this.started = true;
+    if (this.renderer) this.renderer.titleMode = false;
     const run = (n: number) => { for (let i = 0; i < n; i++) this.update(1 / 60); };
     if (hash.indexOf('spit') >= 0) {
       w.player.rack.push('metal', 'paper');
@@ -253,6 +301,9 @@ export class Boot extends Component {
         if (code === 'KeyK') g.request('magnet');
         if (code === 'KeyE') g.request('guard');
       },
+      start() { self.startRun(); },
+      title() { self.toTitle(); },
+      get started() { return self.started; },
       restart() { self.restart(); },
     };
   }
