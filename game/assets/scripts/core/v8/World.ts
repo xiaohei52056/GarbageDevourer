@@ -242,7 +242,7 @@ export class World {
       if (d < sr) {
         if (p.belly[it.mat] < 9) p.belly[it.mat] += 1;
         if (p.belly[it.mat] === CFG.player.pressNeed && p.rack.length >= CFG.player.rack) {
-          this.emit({ type: 'toast', text: '砖架满了 —— 按 G 把砖吐出去' });
+          this.emit({ type: 'toast', text: '砖架满了 —— 按 J 把砖吐出去' });
         }
         this.items.splice(i, 1);
         this.emit({ type: 'absorb', x: it.x, y: it.y, color: it.mat, v: 14 });

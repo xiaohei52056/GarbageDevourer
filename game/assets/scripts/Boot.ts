@@ -142,6 +142,7 @@ export class Boot extends Component {
     if (e.keyCode === KeyCode.KEY_L) { w.request('dash'); return; }
     if (e.keyCode === KeyCode.KEY_K) { w.request('magnet'); return; }
     if (e.keyCode === KeyCode.KEY_E) { w.request('guard'); return; }
+    if (e.keyCode === KeyCode.F1) { if (this.renderer) this.renderer.perfOn = !this.renderer.perfOn; return; }
   }
 
   private onKeyUp(e: EventKeyboard) {
@@ -209,6 +210,7 @@ export class Boot extends Component {
     const loc = (globalThis as any).location;
     const hash: string = (loc && loc.hash) || '';
     if (!hash) return;
+    if (hash.indexOf('perf') >= 0 && this.renderer) this.renderer.perfOn = true;
     const run = (n: number) => { for (let i = 0; i < n; i++) this.update(1 / 60); };
     if (hash.indexOf('spit') >= 0) {
       w.player.rack.push('metal', 'paper');
