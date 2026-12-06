@@ -1,0 +1,59 @@
+// 极简 lambert 光照：环境 + 主方向光漫反射，用于地面 / 建筑 / 墙体（写实底）
+CCEffect %{
+techniques:
+- name: opaque
+  passes:
+  - vert: lit-vs:vert
+    frag: lit-fs:frag
+    depthStencilState:
+      depthTest: true
+      depthWrite: true
+    properties:
+      mainColor: { value: [1, 1, 1, 1], editor: { type: color } }
+      mainTexture: { value: white }
+      tilingOffset: { value: [1, 1, 0, 0] }
+      ambient: { value: [0.35, 0.38, 0.42, 1] }
+      litDir: { value: [0.45, 0.8, 0.35, 0] }
+      litColor: { value: [1.0, 0.96, 0.88, 1] }
+}%
+
+CCProgram lit-vs %{
+precision highp float;
+#include <builtin/uniforms/cc-global>
+#include <builtin/uniforms/cc-local>
+in vec3 a_position;
+in vec3 a_normal;
+in vec2 a_texCoord;
+uniform TexCoords {
+  vec4 tilingOffset;
+};
+out vec2 v_uv;
+out vec3 v_normal;
+vec4 vert () {
+  vec4 pos = cc_matWorld * vec4(a_position, 1.0);
+  v_normal = normalize(cc_matWorld[0].xyz * a_normal.x + cc_matWorld[1].xyz * a_normal.y + cc_matWorld[2].xyz * a_normal.z);
+  v_uv = a_texCoord * tilingOffset.xy + tilingOffset.zw;
+  return cc_matViewProj * pos;
+}
+}%
+
+CCProgram lit-fs %{
+precision highp float;
+in vec2 v_uv;
+in vec3 v_normal;
+uniform sampler2D mainTexture;
+uniform LitConstants {
+  vec4 mainColor;
+  vec4 ambient;
+  vec4 litDir;
+  vec4 litColor;
+};
+vec4 frag () {
+  vec3 n = normalize(v_normal);
+  vec3 ld = normalize(litDir.xyz);
+  float diff = max(dot(n, ld), 0.0);
+  vec3 base = texture(mainTexture, v_uv).rgb * mainColor.rgb;
+  vec3 col = base * (ambient.rgb + diff * litColor.rgb * 0.9);
+  return vec4(col, mainColor.a);
+}
+}%

@@ -1,0 +1,45 @@
+// 极简 unlit：颜色 × 贴图，用于小物件 / 标线 / 代理体
+CCEffect %{
+techniques:
+- name: opaque
+  passes:
+  - vert: unlit-vs:vert
+    frag: unlit-fs:frag
+    depthStencilState:
+      depthTest: true
+      depthWrite: true
+    properties:
+      mainColor: { value: [1, 1, 1, 1], editor: { type: color } }
+      mainTexture: { value: white }
+      tilingOffset: { value: [1, 1, 0, 0] }
+}%
+
+CCProgram unlit-vs %{
+precision highp float;
+#include <builtin/uniforms/cc-global>
+#include <builtin/uniforms/cc-local>
+in vec3 a_position;
+in vec2 a_texCoord;
+uniform TexCoords {
+  vec4 tilingOffset;
+};
+out vec2 v_uv;
+vec4 vert () {
+  vec4 pos = cc_matWorld * vec4(a_position, 1.0);
+  v_uv = a_texCoord * tilingOffset.xy + tilingOffset.zw;
+  return cc_matViewProj * pos;
+}
+}%
+
+CCProgram unlit-fs %{
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D mainTexture;
+uniform MainColor {
+  vec4 mainColor;
+};
+vec4 frag () {
+  vec4 c = texture(mainTexture, v_uv);
+  return c * mainColor;
+}
+}%

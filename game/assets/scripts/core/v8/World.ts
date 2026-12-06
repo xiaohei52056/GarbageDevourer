@@ -212,8 +212,11 @@ export class World {
 
     p.x = clamp(p.x + p.vx * dt, 40, this.L.w - 40);
     this.resolveCols(p);
-    if (this.level.lock && p.x < this.L.hall.line - p.r) { p.x = this.L.hall.line - p.r; p.vx = Math.max(0, p.vx); }
-    if (!this.level.lock && p.x > this.L.hall.line) {
+    this.resolveWalls(p);
+    const hy0 = this.L.hall.y0 ?? 0, hy1 = this.L.hall.y1 ?? this.L.h;
+    const inHallBand = p.y > hy0 && p.y < hy1;
+    if (this.level.lock && inHallBand && p.x < this.L.hall.line - p.r) { p.x = this.L.hall.line - p.r; p.vx = Math.max(0, p.vx); }
+    if (!this.level.lock && inHallBand && p.x > this.L.hall.line) {
       this.level.lock = true;
       this.level.bannerT = 2.2;
       this.level.banner = '大厅封锁 —— 打爆压缩机';
@@ -232,10 +235,11 @@ export class World {
       }
     }
 
-    // 闸门（关着时是墙）
+    // 闸门（关着时是墙）：开放地图里只挡 Boss 大院入口那一段
     if (this.gateClosed()) {
       const bar = this.L.gate;
-      if (p.x + p.r > bar.x && p.x - p.r < bar.x + bar.w) {
+      const gy0 = bar.y0 ?? 0, gy1 = bar.y1 ?? this.L.h;
+      if (p.y > gy0 && p.y < gy1 && p.x + p.r > bar.x && p.x - p.r < bar.x + bar.w) {
         p.x = p.x < bar.x ? bar.x - p.r : bar.x + bar.w + p.r;
       }
     }
@@ -397,13 +401,15 @@ export class World {
       const P = this.L.plate;
       if (f.x > P.x && f.x < P.x + P.w && f.y > P.y && f.y < P.y + P.h) { this.land(f); continue; }
 
-      // 关着的闸门：撞上就停
-      if (this.gateClosed() && f.x + f.r > this.L.gate.x && f.x - f.r < this.L.gate.x + this.L.gate.w) {
+      // 关着的闸门：撞上就停（只挡大院入口那一段）
+      if (this.gateClosed() && f.y > (this.L.gate.y0 ?? 0) && f.y < (this.L.gate.y1 ?? this.L.h)
+        && f.x + f.r > this.L.gate.x && f.x - f.r < this.L.gate.x + this.L.gate.w) {
         f.x = f.vx > 0 ? this.L.gate.x - f.r : this.L.gate.x + this.L.gate.w + f.r;
         this.land(f); continue;
       }
       // 锁场后的大厅门
-      if (this.level.lock && f.x + f.r > this.L.hall.doorX && f.x - f.r < this.L.hall.doorX + this.L.hall.doorW) {
+      if (this.level.lock && f.y > (this.L.hall.y0 ?? 0) && f.y < (this.L.hall.y1 ?? this.L.h)
+        && f.x + f.r > this.L.hall.doorX && f.x - f.r < this.L.hall.doorX + this.L.hall.doorW) {
         f.x = f.vx > 0 ? this.L.hall.doorX - f.r : this.L.hall.doorX + this.L.hall.doorW + f.r;
         this.land(f); continue;
       }
@@ -703,7 +709,7 @@ export class World {
     // 闸门
     if (this.gateClosed()) {
       const bar = this.L.gate;
-      if (b.x + b.r > bar.x && b.x - b.r < bar.x + bar.w) {
+      if (b.y > (bar.y0 ?? 0) && b.y < (bar.y1 ?? this.L.h) && b.x + b.r > bar.x && b.x - b.r < bar.x + bar.w) {
         const penL = (b.x + b.r) - bar.x;
         const penR = (bar.x + bar.w) - (b.x - b.r);
         b.x = penL < penR ? bar.x - b.r : bar.x + bar.w + b.r;
@@ -758,6 +764,33 @@ export class World {
         else {
           ent.x = c.x + ((ent.x - c.x) / d) * min;
           ent.y = c.y + ((ent.y - c.y) / d) * min;
+        }
+      }
+    }
+  }
+
+  /** 开放地图实体墙（AABB）：把玩家推出墙外，只挡玩家不挡投掷砖 */
+  private resolveWalls(ent: { x: number; y: number; r: number }) {
+    const walls = this.L.walls;
+    if (!walls) return;
+    for (const w of walls) {
+      const cx = clamp(ent.x, w.x, w.x + w.w);
+      const cy = clamp(ent.y, w.y, w.y + w.h);
+      const dx = ent.x - cx, dy = ent.y - cy;
+      const d = Math.hypot(dx, dy);
+      if (d < ent.r) {
+        if (d <= 0.001) {
+          // 中心在墙内：沿最短轴推出
+          const left = ent.x - w.x, right = w.x + w.w - ent.x;
+          const top = ent.y - w.y, bot = w.y + w.h - ent.y;
+          const m = Math.min(left, right, top, bot);
+          if (m === left) ent.x = w.x - ent.r;
+          else if (m === right) ent.x = w.x + w.w + ent.r;
+          else if (m === top) ent.y = w.y - ent.r;
+          else ent.y = w.y + w.h + ent.r;
+        } else {
+          ent.x = cx + (dx / d) * ent.r;
+          ent.y = cy + (dy / d) * ent.r;
         }
       }
     }

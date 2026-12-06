@@ -120,40 +120,98 @@ export interface LevelDef {
   /** 初始散料区 */
   field: { x0: number; x1: number; y0: number; y1: number; count: number };
   plate: { x: number; y: number; w: number; h: number };
-  gate: { x: number; w: number; hp: number };
-  hall: { doorX: number; doorW: number; line: number };
+  /** 闸门：开放地图里只锁 Boss 大院入口那一段（y0..y1），其余全图自由 */
+  gate: { x: number; w: number; hp: number; y0?: number; y1?: number };
+  hall: { doorX: number; doorW: number; line: number; y0?: number; y1?: number };
   cols: Array<{ x: number; y: number; r: number }>;
   boss: { x: number; y: number; hp: number; feedDmg: number; spawnEvery: number; minionCap: number; aggroLine: number };
   /** 地面分区底色（x 起、宽、rgb） */
   sectors: Array<{ x: number; w: number; c: [number, number, number] }>;
+  /** 分区名（参考图的大号半透明区标），可选 */
+  sectorNames?: string[];
+  /** 场景主题：街道 / 建筑室内+家具 / 车辆坟场+地表 */
+  theme?: 'street' | 'interior' | 'junkyard';
+  /** 开放地图的实体墙（AABB），只挡玩家；Boss 大院除闸门段外由此封死 */
+  walls?: Array<{ x: number; y: number; w: number; h: number }>;
   /** 第 1 步要压出几块砖（默认 2） */
   objBricks?: number;
   /** 本关 4 步目标文案（不给就用全局 OBJ） */
   objectives?: string[];
 }
 
+/** 开放城市单图：全图自由多路径，闸门只锁 Boss 回收大院入口那一段 */
 export const LEVELS: LevelDef[] = [
   {
     id: 1,
-    name: '第 1 关 · 前厅（教学）',
-    sub: '只走一遍主线：吞 → 压砖 → 压板开门 → 喂它一块金属砖',
-    w: 2000,
-    h: 760,
-    start: { x: 300, y: 400 },
-    field: { x0: 140, x1: 820, y0: 160, y1: 620, count: 40 },   // 金属够做 3 块砖：1 块压板 + 2 块喂食，留容错
-    plate: { x: 600, y: 340, w: 220, h: 170 },
-    gate: { x: 900, w: 34, hp: 1 },
-    hall: { doorX: 1480, doorW: 34, line: 1520 },
+    name: '城市街区 · 开放回收场',
+    sub: '全图自由吞料压砖；压板开闸后进入回收大院打爆压缩机',
+    theme: 'street',
+    w: 3600,
+    h: 2400,
+    start: { x: 600, y: 1200 },
+    field: { x0: 200, x1: 3400, y0: 200, y1: 2200, count: 150 },
+    plate: { x: 1500, y: 1120, w: 240, h: 180 },
+    gate: { x: 2600, w: 36, hp: 3, y0: 900, y1: 1500 },
+    hall: { doorX: 2600, doorW: 36, line: 2660, y0: 900, y1: 1500 },
+    walls: [
+      { x: 2600, y: 880, w: 980, h: 20 },
+      { x: 2600, y: 1500, w: 980, h: 20 },
+      { x: 3560, y: 880, w: 20, h: 640 },
+    ],
     cols: [
-      { x: 1600, y: 220, r: 44 },
-      { x: 1600, y: 560, r: 44 },
+      { x: 900, y: 600, r: 50 },
+      { x: 900, y: 1800, r: 50 },
+      { x: 1800, y: 500, r: 50 },
+      { x: 1800, y: 1900, r: 50 },
+      { x: 2300, y: 1200, r: 46 },
+      { x: 3000, y: 600, r: 46 },
+      { x: 3000, y: 1800, r: 46 },
+      { x: 2900, y: 1000, r: 40 },
+      { x: 2900, y: 1400, r: 40 },
     ],
-    boss: { x: 1830, y: 400, hp: 190, feedDmg: 190, spawnEvery: 999, minionCap: 0, aggroLine: 1560 },
+    boss: { x: 3150, y: 1200, hp: 760, feedDmg: 190, spawnEvery: 7.5, minionCap: 4, aggroLine: 2700 },
     sectors: [
-      { x: 0, w: 900, c: [22, 27, 31] },
-      { x: 900, w: 580, c: [26, 32, 37] },
-      { x: 1480, w: 520, c: [31, 27, 24] },
+      { x: 0, w: 1400, c: [26, 29, 33] },
+      { x: 1400, w: 1200, c: [28, 31, 36] },
+      { x: 2600, w: 1000, c: [33, 29, 26] },
     ],
+    sectorNames: ['A · 老城街区', 'B · 中央广场', 'C · 回收大院'],
+    objBricks: 2,
+    objectives: [
+      '在街区吞废料，压出 2 块砖',
+      '把砖吐到中央广场压板上，开闸',
+      '从大院入口闸门进去（其余墙翻不过）',
+      '张嘴时喂它金属砖，打爆压缩机',
+    ],
+  },
+];
+
+/** 旧三关线性布局（备查/回退，不再使用） */
+export const LEVELS_LEGACY: LevelDef[] = [
+  {
+    id: 1,
+    name: '第 1 关 · 街区（教学）',
+    sub: '只走一遍主线：吞 → 压砖 → 压板开门 → 喂它一块金属砖',
+    theme: 'street',
+    w: 2800,
+    h: 1100,
+    start: { x: 300, y: 550 },
+    field: { x0: 140, x1: 1000, y0: 200, y1: 900, count: 46 },
+    plate: { x: 760, y: 480, w: 220, h: 170 },
+    gate: { x: 1150, w: 34, hp: 1 },
+    hall: { doorX: 2050, doorW: 34, line: 2100 },
+    cols: [
+      { x: 2250, y: 300, r: 44 },
+      { x: 2250, y: 800, r: 44 },
+      { x: 2500, y: 550, r: 40 },
+    ],
+    boss: { x: 2600, y: 550, hp: 190, feedDmg: 190, spawnEvery: 999, minionCap: 0, aggroLine: 2200 },
+    sectors: [
+      { x: 0, w: 1150, c: [24, 28, 33] },
+      { x: 1150, w: 900, c: [28, 33, 39] },
+      { x: 2050, w: 750, c: [33, 28, 26] },
+    ],
+    sectorNames: ['A · 街区', 'B · 中转站', 'C · 压缩大厅'],
     objBricks: 1,
     objectives: [
       '吞废料，压出 1 块砖',
@@ -164,52 +222,57 @@ export const LEVELS: LevelDef[] = [
   },
   {
     id: 2,
-    name: '第 2 关 · 分拣场',
-    sub: '三段空间，先把吞 → 压实 → 吐砖 → 喂食走一遍',
-    w: 2400,
-    h: 760,
-    start: { x: 320, y: 420 },
-    field: { x0: 120, x1: 860, y0: 140, y1: 630, count: 34 },
-    plate: { x: 560, y: 350, w: 220, h: 160 },
-    gate: { x: 880, w: 34, hp: 3 },
-    hall: { doorX: 1522, doorW: 34, line: 1560 },
+    name: '第 2 关 · 楼宇',
+    sub: '办公区到家具仓，先把吞 → 压实 → 吐砖 → 喂食走一遍',
+    theme: 'interior',
+    w: 3200,
+    h: 1200,
+    start: { x: 320, y: 600 },
+    field: { x0: 120, x1: 1050, y0: 200, y1: 1000, count: 40 },
+    plate: { x: 720, y: 520, w: 220, h: 160 },
+    gate: { x: 1150, w: 34, hp: 3 },
+    hall: { doorX: 2100, doorW: 34, line: 2150 },
     cols: [
-      { x: 1780, y: 220, r: 44 },
-      { x: 1780, y: 560, r: 44 },
-      { x: 2150, y: 170, r: 44 },
-      { x: 2150, y: 610, r: 44 },
+      { x: 2350, y: 300, r: 44 },
+      { x: 2350, y: 900, r: 44 },
+      { x: 2700, y: 250, r: 44 },
+      { x: 2700, y: 950, r: 44 },
+      { x: 2550, y: 600, r: 40 },
     ],
-    boss: { x: 2100, y: 400, hp: 760, feedDmg: 190, spawnEvery: 7.5, minionCap: 4, aggroLine: 1760 },
+    boss: { x: 2850, y: 600, hp: 760, feedDmg: 190, spawnEvery: 7.5, minionCap: 4, aggroLine: 2400 },
     sectors: [
-      { x: 0, w: 880, c: [21, 25, 29] },
-      { x: 880, w: 642, c: [25, 31, 36] },
-      { x: 1522, w: 878, c: [30, 26, 23] },
+      { x: 0, w: 1150, c: [26, 29, 34] },
+      { x: 1150, w: 950, c: [30, 34, 40] },
+      { x: 2100, w: 1100, c: [34, 29, 26] },
     ],
+    sectorNames: ['A · 办公区', 'B · 家具仓', 'C · 压缩大厅'],
   },
   {
     id: 3,
-    name: '第 3 关 · 二号压缩机',
-    sub: '更长的车间、四层闸门、更凶的压缩机',
-    w: 3000,
-    h: 760,
-    start: { x: 300, y: 400 },
-    field: { x0: 120, x1: 1000, y0: 140, y1: 630, count: 40 },
-    plate: { x: 620, y: 320, w: 260, h: 200 },
-    gate: { x: 1120, w: 36, hp: 4 },
-    hall: { doorX: 2060, doorW: 36, line: 2100 },
+    name: '第 3 关 · 车辆坟场',
+    sub: '更长的荒地、四层闸门、更凶的压缩机',
+    theme: 'junkyard',
+    w: 3800,
+    h: 1300,
+    start: { x: 300, y: 650 },
+    field: { x0: 120, x1: 1200, y0: 220, y1: 1080, count: 46 },
+    plate: { x: 800, y: 560, w: 260, h: 200 },
+    gate: { x: 1400, w: 36, hp: 4 },
+    hall: { doorX: 2600, doorW: 36, line: 2650 },
     cols: [
-      { x: 2400, y: 180, r: 44 },
-      { x: 2400, y: 600, r: 44 },
-      { x: 2680, y: 300, r: 44 },
-      { x: 2680, y: 500, r: 44 },
-      { x: 2520, y: 390, r: 40 },
+      { x: 2900, y: 300, r: 44 },
+      { x: 2900, y: 1000, r: 44 },
+      { x: 3200, y: 450, r: 44 },
+      { x: 3200, y: 850, r: 44 },
+      { x: 3050, y: 650, r: 40 },
     ],
-    boss: { x: 2820, y: 400, hp: 950, feedDmg: 190, spawnEvery: 6, minionCap: 6, aggroLine: 2320 },
+    boss: { x: 3500, y: 650, hp: 950, feedDmg: 190, spawnEvery: 6, minionCap: 6, aggroLine: 3000 },
     sectors: [
-      { x: 0, w: 1120, c: [22, 26, 30] },
-      { x: 1120, w: 940, c: [26, 32, 37] },
-      { x: 2060, w: 940, c: [32, 27, 23] },
+      { x: 0, w: 1400, c: [25, 28, 32] },
+      { x: 1400, w: 1200, c: [29, 33, 38] },
+      { x: 2600, w: 1200, c: [35, 29, 25] },
     ],
+    sectorNames: ['A · 车辆坟场', 'B · 地表荒地', 'C · 压缩大厅'],
   },
 ];
 

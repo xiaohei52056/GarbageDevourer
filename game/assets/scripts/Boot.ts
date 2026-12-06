@@ -10,6 +10,7 @@ import {
 } from 'cc';
 import { World } from './core/v8/World';
 import { RendererV8 } from './view/RendererV8';
+import { Renderer3D } from './view/Renderer3D';
 import { GameEvent, LEVELS } from './core/v8/Types';
 import { SfxV8 } from './audio/SfxV8';
 
@@ -22,6 +23,7 @@ const DESIGN_H = 750;
 export class Boot extends Component {
   private world: World | null = null;
   private renderer: RendererV8 | null = null;
+  private renderer3D: Renderer3D | null = null;
   private tips: Node | null = null;
   private sfx = new SfxV8();
   /** false = 停在开始界面 */
@@ -53,6 +55,17 @@ export class Boot extends Component {
       this.showTips('初始化失败：' + (e && e.message ? e.message : e));
       return;
     }
+    // 3D 城市开放场景；若 3D 初始化失败自动回退 2D 平涂
+    try {
+      this.renderer3D = new Renderer3D(this.node, this.world);
+      if (this.renderer) this.renderer.hudOnly = true;
+    } catch (e: any) {
+      this.renderer3D = null;
+      if (this.renderer) this.renderer.hudOnly = false;
+      (globalThis as any).__err3d = String((e && e.message) || e);
+      console.error('[Renderer3D init fail]', e);
+    }
+    if (this.renderer3D && this.renderer) this.renderer.hudOnly = true;
     this.bindInput();
     this.exposeDebug();
     if (this.renderer) this.renderer.titleMode = true;
@@ -185,10 +198,10 @@ export class Boot extends Component {
     const step = Math.min(dt, 1 / 20);
 
     // 开始界面：逻辑不跑，只出画
-    if (!this.started) { r.render(step); return; }
+    if (!this.started) { r.render(step); if (this.renderer3D) this.renderer3D.render(step); return; }
 
     // 顿帧：逻辑冻结，表现继续
-    if (this.hitstop > 0) { this.hitstop -= step; r.render(step); return; }
+    if (this.hitstop > 0) { this.hitstop -= step; r.render(step); if (this.renderer3D) this.renderer3D.render(step); return; }
 
     const ka = this.keyAxis();
     if (ka.x || ka.y) {
@@ -202,7 +215,7 @@ export class Boot extends Component {
     if (this.slow > 0) { this.slow -= step; scale = 0.34; }
     w.step(step * scale);
     this.consume(w.drainEvents());
-    r.render(step);
+    r.render(step); if (this.renderer3D) this.renderer3D.render(step);
   }
 
   private consume(evs: GameEvent[]) {
